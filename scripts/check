@@ -69,6 +69,12 @@ else
   echo "skip: Omarchy's templates not found at $omarchy_path, terminal rendering not checked"
 fi
 
+# ---- depth: a shell without the extra must keep its plain controls, so only sections it does not know may be here
+for t in "$root"/themes/*/; do
+  grep -qx 'enabled = true' "$t/shell.depth.toml" || fail "$(basename "$t"): shell.depth.toml does not turn depth on"
+  ! grep '^\[' "$t/shell.depth.toml" | grep -vE '^\[depth-[a-z-]+\]$' || fail "$(basename "$t"): shell.depth.toml sets a section plain controls use"
+done
+
 # ---- the manifest: valid for omalook (when it sits next to this repo), names what exists
 manifest=$root/omalook.json
 jq -e '.name == "neumorphism" and .marker == ".omaneu" and .previousState == "extras"' "$manifest" >/dev/null || fail "omalook.json: name, marker or previousState"
@@ -117,7 +123,7 @@ new_home a tokyo-night
 mkdir -p "$themes/mine" && echo keep >"$themes/mine/colors.toml"
 expect "install" run "$root/install.sh"
 for t in neumorphism neumorphism-light; do
-  for f in colors.toml hyprland.lua shell.bar.toml neumorphism.lua .omaneu; do
+  for f in colors.toml hyprland.lua shell.bar.toml shell.depth.toml neumorphism.lua .omaneu; do
     [[ -f $themes/$t/$f ]] || fail "install: $t/$f missing"
   done
   cmp -s "$root/lua/neumorphism.lua" "$themes/$t/neumorphism.lua" || fail "install: $t/neumorphism.lua is not the shared file"

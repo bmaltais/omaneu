@@ -1,0 +1,58 @@
+# Soft-UI depth for the shell's own controls, drawn by the look's `depth` extra. A shell without the extra does not know
+# these sections and keeps its plain controls, so nothing here may move to [controls] or the others: with their fills and
+# borders off, plain controls would be invisible. Omarchy adds this file to the end of the generated shell.toml.
+enabled = true
+surface = "#282c34"
+well = "#1f2329"
+dark = "#00000099"
+light = "#ffffff13"
+edge = "#ffffff17"
+fill = "#ff7a3d"
+distance = 4
+
+[depth-controls]
+normal-fill-alpha = 0
+normal-border-width = 0
+hover-cursor-fill-alpha = 0
+hover-cursor-border = "#ff9a66"
+hover-cursor-border-alpha = 0.7
+selected-fill-alpha = 0
+pressed-fill-alpha = 0
+focus-fill-alpha = 0
+focus-border = "#ff9a66"
+focus-border-width = 2
+focus-border-alpha = 1.0
+
+[depth-popups]
+background = "#282c34"
+background-alpha = 1.0
+border = "#ffffff17"
+border-width = 1
+
+[depth-tooltip]
+background = "#282c34"
+background-alpha = 1.0
+border = "#ffffff17"
+border-width = 1
+
+[depth-menu]
+background = "#282c34"
+background-alpha = 1.0
+border = "#ffffff17"
+border-width = 1
+
+[depth-launcher]
+background = "#282c34"
+background-alpha = 1.0
+border = "#ffffff17"
+border-width = 1
+
+[depth-polkit]
+background = "#282c34"
+background-alpha = 1.0
+border = "#ffffff17"
+border-width = 1
+
+[depth-notifications]
+border = "#ffffff17"
+border-width = 1
