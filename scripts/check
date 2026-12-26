@@ -1,0 +1,168 @@
+#!/bin/bash
+# Fast checks, no compositor and nothing outside a scratch folder: Lua syntax and behaviour, palettes (WCAG AA), the terminal
+# files Omarchy makes from the palettes, the manifest, install / reinstall / refuse-foreign / uninstall, extras.
+# Run before committing.
+set -u
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+failed=0
+
+fail() { echo "FAIL: $*"; failed=1; }
+expect() { # expect "what" command...
+  local what=$1
+  shift
+  "$@" >/dev/null 2>&1 || fail "$what"
+}
+
+# ---- Lua: syntax, then the module and both themes against a mock of Hyprland
+lua_files=("$root/lua/neumorphism.lua" "$root"/themes/*/hyprland.lua)
+for f in "${lua_files[@]}"; do
+  if command -v luac >/dev/null; then
+    luac -p "$f" 2>&1 || fail "lua syntax: $f"
+  else
+    luajit -bl "$f" >/dev/null 2>&1 || fail "lua syntax: $f"
+  fi
+done
+(cd "$root" && lua tests/neumorphism_test.lua) || failed=1
+
+# ---- palettes: every text colour reads (4.5:1) on the surfaces; the check itself must fail on a bad palette
+python3 "$root/scripts/check-colors.py" || failed=1
+for t in "$root"/themes/*/; do
+  [[ ! -e $t/backgrounds ]] || fail "$(basename "$t"): ships a backgrounds folder (Omarchy draws one from the colours)"
+done
+mkdir -p "$scratch/bad/themes"
+cp -R "$root/themes/." "$scratch/bad/themes/"
+sed -i 's/^red = .*/red = "#d8505a"/' "$scratch/bad/themes/neumorphism-light/colors.toml"
+if python3 - "$scratch/bad" "$root" >/dev/null 2>&1 <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("cc", Path(sys.argv[2]) / "scripts/check-colors.py")
+cc = importlib.util.module_from_spec(spec); spec.loader.exec_module(cc)
+sys.exit(cc.main(Path(sys.argv[1])))
+PY
+then fail "check-colors.py passed a light red of #d8505a on #e3e7ed"; fi
+
+# ---- the terminals: the look ships no terminal files, because Omarchy renders foot, ghostty and the rest from colors.toml.
+# Prove it does, and that the render has the look's colours (a stale template would show here).
+omarchy_path=${OMARCHY_PATH:-/usr/share/omarchy}
+if [[ -x $omarchy_path/bin/omarchy-theme-set-templates ]]; then
+  for t in "$root"/themes/*/; do
+    name=$(basename "$t")
+    for f in foot.ini ghostty.conf alacritty.toml kitty.conf; do
+      [[ ! -e $t/$f ]] || fail "$name: ships $f; Omarchy renders it from colors.toml, and a shipped one is never refreshed"
+    done
+    home=$scratch/render-$name
+    next=$home/.local/state/omarchy/current/next-theme
+    mkdir -p "$next"
+    cp "$t/colors.toml" "$next/"
+    env -i PATH="$omarchy_path/bin:/usr/bin" HOME="$home" OMARCHY_PATH="$omarchy_path" LANG=C.UTF-8 \
+      omarchy-theme-set-templates >/dev/null 2>&1 || fail "$name: omarchy-theme-set-templates failed"
+    bg=$(sed -n 's/^background = "#\(.*\)"/\1/p' "$t/colors.toml")
+    fg=$(sed -n 's/^foreground = "#\(.*\)"/\1/p' "$t/colors.toml")
+    grep -qx "background=$bg" "$next/foot.ini" || fail "$name: foot.ini has not the palette's background"
+    grep -qx "foreground=$fg" "$next/foot.ini" || fail "$name: foot.ini has not the palette's foreground"
+    grep -qx "background = #$bg" "$next/ghostty.conf" || fail "$name: ghostty.conf is not rendered in the palette"
+  done
+else
+  echo "skip: Omarchy's templates not found at $omarchy_path, terminal rendering not checked"
+fi
+
+# ---- the manifest: valid for omalook (when it sits next to this repo), names what exists
+manifest=$root/omalook.json
+jq -e '.name == "neumorphism" and .marker == ".omaneu" and .previousState == "extras"' "$manifest" >/dev/null || fail "omalook.json: name, marker or previousState"
+for kind in dark light; do
+  theme=$(jq -r --arg k "$kind" '.themes[$k]' "$manifest")
+  [[ -f $root/themes/$theme/colors.toml ]] || fail "omalook.json: the $kind theme $theme has no folder"
+  [[ $(sed -n 's/^mode = "\(.*\)"/\1/p' "$root/themes/$theme/colors.toml") == "$kind" ]] || fail "omalook.json: $theme is not a $kind theme"
+done
+[[ $(find "$root/themes" -mindepth 1 -maxdepth 1 -type d | wc -l) == "$(jq '.themes | length' "$manifest")" ]] || fail "omalook.json lists a different number of themes than themes/ holds"
+for cmd in install uninstall; do
+  [[ -x $root/$(jq -r --arg c "$cmd" '.[$c][0]' "$manifest") ]] || fail "omalook.json: $cmd command is not executable"
+done
+[[ -x $root/extras ]] || fail "extras is not executable"
+if [[ $(jq '.extras.available | length' "$manifest") == 0 ]]; then
+  [[ $("$root/extras" status | wc -l) == 0 && $("$root/extras" keys) == '{}' ]] || fail "extras: a look with no extras must say status nothing and keys {}"
+  "$root/extras" on anything >/dev/null 2>&1 && fail "extras: turned on something it does not have"
+fi
+omalook_bin=${OMALOOK:-$HOME/github/omalook/omalook}
+if [[ -x $omalook_bin ]]; then
+  "$omalook_bin" validate "$manifest" >/dev/null || fail "omalook validate omalook.json"
+else
+  echo "skip: omalook not found at $omalook_bin, manifest not validated"
+fi
+
+# ---- install / uninstall, in a scratch HOME with a stub `omarchy`
+mkdir -p "$scratch/bin"
+cat >"$scratch/bin/omarchy" <<'STUB'
+#!/bin/bash
+# stub: `omarchy theme set NAME` records NAME as the active theme, unless STUB_FAIL is set
+[[ ${STUB_FAIL:-} ]] && exit 1
+[[ $1 == theme && $2 == set ]] || exit 2
+echo "$3" >"$HOME/.local/state/omarchy/current/theme.name"
+echo "$3" >>"$HOME/omarchy-calls"
+STUB
+chmod +x "$scratch/bin/omarchy"
+
+new_home() { # new_home NAME [ACTIVE-THEME]
+  home=$scratch/$1
+  themes=$home/.config/omarchy/themes
+  mkdir -p "$home/.local/state/omarchy/current"
+  [[ -z ${2:-} ]] || echo "$2" >"$home/.local/state/omarchy/current/theme.name"
+}
+run() { env -i PATH="$scratch/bin:/usr/bin" HOME="$home" LANG=C.UTF-8 "$@"; }
+
+new_home a tokyo-night
+mkdir -p "$themes/mine" && echo keep >"$themes/mine/colors.toml"
+expect "install" run "$root/install.sh"
+for t in neumorphism neumorphism-light; do
+  for f in colors.toml hyprland.lua shell.bar.toml neumorphism.lua .omaneu; do
+    [[ -f $themes/$t/$f ]] || fail "install: $t/$f missing"
+  done
+  cmp -s "$root/lua/neumorphism.lua" "$themes/$t/neumorphism.lua" || fail "install: $t/neumorphism.lua is not the shared file"
+done
+[[ $(cat "$home/.local/state/omaneu/previous-theme" 2>/dev/null) == tokyo-night ]] || fail "install: previous theme not recorded"
+[[ $(run "$root/extras" previous-theme) == tokyo-night ]] || fail "extras previous-theme does not say tokyo-night"
+[[ $(find "$themes" -maxdepth 1 -name '.*' ! -name . | wc -l) == 0 ]] || fail "install: left a staging folder"
+echo stale >"$themes/neumorphism/stale.txt"
+expect "reinstall" run "$root/install.sh"
+[[ ! -e $themes/neumorphism/stale.txt ]] || fail "reinstall: did not replace the folder"
+echo neumorphism >"$home/.local/state/omarchy/current/theme.name"
+run "$root/install.sh" >"$scratch/out" 2>&1 || fail "reinstall while active"
+[[ $(cat "$home/.local/state/omaneu/previous-theme") == tokyo-night ]] || fail "reinstall: previous theme overwritten by a neumorphism one"
+grep -q "neumorphism is active" "$scratch/out" || fail "reinstall: the active theme got no reload hint"
+run "$root/install.sh" --bogus >/dev/null 2>&1 && fail "install: accepted an unknown option"
+run "$root/install.sh" --files-only 2>&1 | grep -q "omarchy theme set" && fail "install --files-only: printed the hints"
+
+# uninstall: a neumorphism theme is active, so it switches back first, and removes only its own
+run STUB_FAIL=1 "$root/uninstall.sh" >/dev/null 2>&1 && fail "uninstall: succeeded although the switch failed"
+[[ -d $themes/neumorphism ]] || fail "uninstall: removed files although the switch failed"
+expect "uninstall" run "$root/uninstall.sh"
+[[ $(cat "$home/omarchy-calls") == tokyo-night ]] || fail "uninstall: did not switch back to tokyo-night"
+[[ ! -e $themes/neumorphism && ! -e $themes/neumorphism-light ]] || fail "uninstall: left a neumorphism folder"
+[[ $(cat "$themes/mine/colors.toml") == keep ]] || fail "uninstall: touched a foreign theme"
+[[ ! -e $home/.local/state/omaneu ]] || fail "uninstall: left its state"
+run "$root/uninstall.sh" 2>&1 | grep -q "no omaneu themes" || fail "uninstall: a second run does not say there is nothing to do"
+
+# no earlier theme recorded and a neumorphism theme active: say so, remove nothing
+new_home c
+run "$root/install.sh" >/dev/null 2>&1
+echo neumorphism-light >"$home/.local/state/omarchy/current/theme.name"
+run "$root/uninstall.sh" >/dev/null 2>&1 && fail "uninstall: went ahead with no theme to go back to"
+[[ -d $themes/neumorphism-light ]] || fail "uninstall: removed files with no theme to go back to"
+
+# a folder of our name that is not ours: refuse, touch nothing, install nothing
+new_home b
+mkdir -p "$themes/neumorphism-light" && echo mine >"$themes/neumorphism-light/colors.toml"
+run "$root/install.sh" >/dev/null 2>&1 && fail "install: overwrote a foreign folder"
+[[ $(cat "$themes/neumorphism-light/colors.toml") == mine ]] || fail "install: touched a foreign folder"
+[[ ! -e $themes/neumorphism ]] || fail "install: installed one theme and refused the other"
+
+# ---- shell scripts
+if command -v shellcheck >/dev/null; then
+  shellcheck "$root/install.sh" "$root/uninstall.sh" "$root/extras" "$root/scripts/check" || failed=1
+fi
+
+((failed == 0)) && echo "check: ok" || echo "check: FAILED"
+exit "$failed"

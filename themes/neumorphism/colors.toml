@@ -1,0 +1,33 @@
+mode = "dark"
+
+# accent is the accent as text (a lighter orange): Omarchy draws it as text on the background.
+# The accent as a fill is #ff7a3d, for whatever needs a fill; ink on that fill is #1f2329, not white.
+accent = "#ff9a66"
+selection = "#3a4150"
+muted = "#9aa3b2"
+
+background = "#1f2329"
+dark_background = "#1a1d22"
+darker_background = "#15181c"
+lighter_background = "#282c34"
+
+foreground = "#eceff4"
+dark_foreground = "#9aa3b2"
+light_foreground = "#c9d0db"
+bright_foreground = "#ffffff"
+
+red = "#ff7a72"
+yellow = "#f2cb5c"
+green = "#6fd68a"
+cyan = "#6ccfe6"
+blue = "#78a8ff"
+magenta = "#d58cf0"
+orange = "#ffa05e"
+brown = "#c89a72"
+
+bright_red = "#ff9a93"
+bright_yellow = "#ffe08a"
+bright_green = "#93e8a8"
+bright_cyan = "#92e0f2"
+bright_blue = "#9cc0ff"
+bright_magenta = "#e5adf8"

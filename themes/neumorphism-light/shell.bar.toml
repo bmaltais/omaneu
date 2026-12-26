@@ -1,0 +1,9 @@
+# The bar: soft, a touch lighter than the desktop and opaque, as every surface of the look is. Omarchy replaces its [bar]
+# section with this one (shell.<section>.toml, docs/theming.md). No see-through: depth here comes from tone, not from glass.
+background       = "#eceff3"
+background-alpha = 1.0
+text             = "#1f242b"
+active           = "#b63228"
+scale-with-font  = true
+size-horizontal  = 30
+size-vertical    = 32
