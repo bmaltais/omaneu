@@ -31,7 +31,10 @@ command yet.
 ## The `depth` extra
 
 On by default in `omalook set neumorphism`. It changes the source of your shell, so it only works when Omarchy runs from a git
-checkout (`OMARCHY_PATH`, as after `omarchy dev link`). On the packaged `/usr/share/omarchy` it says so and changes nothing.
+checkout (`OMARCHY_PATH`, as after `omarchy dev link`). On the packaged `/usr/share/omarchy`,
+which a normal install has, it says so and changes nothing: you get the themes, the bar, the window shadows and the title bars, and
+the shell's controls stay flat. `omarchy dev link` (see its `--help`) is Omarchy's own way to run from a checkout; it is meant for
+developers, needs a reboot, and `omarchy dev unlink` goes back.
 
 ```bash
 ./extras on depth      # or omalook extras on depth; then omarchy-restart-shell to see it
