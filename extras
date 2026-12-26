@@ -1,17 +1,31 @@
 #!/bin/bash
-# omalook's extras command. neumorphism ships no extras: the bar, the borders and the shadows are in its themes, which
-# Omarchy applies with `omarchy theme set`. omalook still asks every look these questions, so this answers them:
-#   extras status             nothing (no extras)
-#   extras keys [NAME...]     {} (sets no StartBar key)
-#   extras previous-theme     the theme install.sh recorded as the one to go back to (nothing if none)
-#   extras on|off NAME...     an error: there is nothing to turn on or off
+# The extras of the neumorphism look, as omalook calls them. There is one:
+#   depth    raised buttons and sunk wells in the Omarchy shell, as a patch on your Omarchy git checkout (depth/depth.sh
+#            says how, and README.md what it does to the checkout). Without a git checkout it says so and changes nothing.
+# Usage: extras on depth|all | off depth|all
+#        extras status [NAME...]    "depth on ours", "depth off", or "depth off (left off: ...)" after an update it no longer fits
+#        extras keys [NAME...]      {} (sets no StartBar key)
+#        extras previous-theme      the theme install.sh recorded as the one to go back to (nothing if none)
 set -eu
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+usage() {
+  echo "usage: extras on depth|all | off depth|all | status | keys | previous-theme" >&2
+  exit 2
+}
+
 case ${1:-} in
-  status) ;;
+  status) "$here/depth/depth.sh" status ;;
   keys) echo '{}' ;;
   previous-theme) cat "${XDG_STATE_HOME:-$HOME/.local/state}/omaneu/previous-theme" 2>/dev/null || true ;;
   on | off)
-    echo "extras: neumorphism has no extras${2:+ (no $2)}." >&2
-    exit 1 ;;
-  *) echo "usage: extras status | keys | previous-theme" >&2; exit 2 ;;
+    action=$1
+    shift
+    (($#)) || usage
+    for name in "$@"; do
+      [[ $name == depth || $name == all ]] || { echo "extras: neumorphism has no extra $name (it has: depth)." >&2; exit 1; }
+    done
+    if [[ $action == on ]]; then "$here/depth/depth.sh" on "$here/depth/payload"; else "$here/depth/depth.sh" off; fi ;;
+  *) usage ;;
 esac

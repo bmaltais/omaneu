@@ -1,11 +1,17 @@
 #!/bin/bash
-# Removes the neumorphism themes and nothing else. If one of them is active, switches back first to the theme that was active
-# when you installed; if that fails, nothing is removed.
+# Turns the depth extra off, then removes the neumorphism themes. If one of them is active, switches back first to the theme that
+# was active when you installed. If depth cannot be taken out cleanly or the switch fails, nothing is removed.
 set -eu
 
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 dest=$HOME/.config/omarchy/themes
 state=${XDG_STATE_HOME:-$HOME/.local/state}/omaneu
 marker=.omaneu
+
+if ! "$here/extras" off depth; then
+  echo "uninstall: depth is still in your Omarchy checkout (see above). Nothing removed." >&2
+  exit 1
+fi
 
 ours=()
 for dir in "$dest"/*/; do

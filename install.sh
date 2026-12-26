@@ -62,6 +62,8 @@ echo "Switch with one of:"
 for name in "${themes[@]}"; do
   echo "  omarchy theme set $name"
 done
+echo "Raised buttons and sunk wells change your Omarchy git checkout (see README.md):"
+echo "  $here/extras on depth"
 if [[ -n $active && -f $dest/$active/$marker ]]; then
   echo "$active is active: run 'omarchy theme set $active' again to load this update."
 fi

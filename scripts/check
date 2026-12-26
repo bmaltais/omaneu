@@ -1,6 +1,6 @@
 #!/bin/bash
 # Fast checks, no compositor and nothing outside a scratch folder: Lua syntax and behaviour, palettes (WCAG AA), the terminal
-# files Omarchy makes from the palettes, the manifest, install / reinstall / refuse-foreign / uninstall, extras.
+# files Omarchy makes from the palettes, the manifest, install / reinstall / refuse-foreign / uninstall, the depth extra.
 # Run before committing.
 set -u
 
@@ -69,6 +69,12 @@ else
   echo "skip: Omarchy's templates not found at $omarchy_path, terminal rendering not checked"
 fi
 
+# ---- depth: a shell without the extra must keep its plain controls, so only sections it does not know may be here
+for t in "$root"/themes/*/; do
+  grep -qx 'enabled = true' "$t/shell.depth.toml" || fail "$(basename "$t"): shell.depth.toml does not turn depth on"
+  ! grep '^\[' "$t/shell.depth.toml" | grep -vE '^\[depth-[a-z-]+\]$' || fail "$(basename "$t"): shell.depth.toml sets a section plain controls use"
+done
+
 # ---- the manifest: valid for omalook (when it sits next to this repo), names what exists
 manifest=$root/omalook.json
 jq -e '.name == "neumorphism" and .marker == ".omaneu" and .previousState == "extras"' "$manifest" >/dev/null || fail "omalook.json: name, marker or previousState"
@@ -82,10 +88,24 @@ for cmd in install uninstall; do
   [[ -x $root/$(jq -r --arg c "$cmd" '.[$c][0]' "$manifest") ]] || fail "omalook.json: $cmd command is not executable"
 done
 [[ -x $root/extras ]] || fail "extras is not executable"
-if [[ $(jq '.extras.available | length' "$manifest") == 0 ]]; then
-  [[ $("$root/extras" status | wc -l) == 0 && $("$root/extras" keys) == '{}' ]] || fail "extras: a look with no extras must say status nothing and keys {}"
-  "$root/extras" on anything >/dev/null 2>&1 && fail "extras: turned on something it does not have"
+[[ $(jq -r '[.extras.available[] | select(.default) | .name] | join(" ")' "$manifest") == depth ]] || fail "omalook.json: depth is not the default extra"
+[[ $(XDG_STATE_HOME=$scratch/nostate "$root/extras" status) == "depth off" && $("$root/extras" keys) == '{}' ]] || fail "extras: status or keys"
+"$root/extras" on anything >/dev/null 2>&1 && fail "extras: turned on something it does not have"
+
+# the payload: only shell/ (no docs), and every new file it names is there
+if git apply --numstat "$root/depth/payload/patch" >"$scratch/numstat" 2>&1; then
+  (
+    cd "$root/depth/payload/files" && find . -type f | sed 's|^\./||'
+    cut -f3 "$scratch/numstat"
+  ) | grep -vE '^shell/.*' && fail "depth payload: a path outside shell/"
+  cut -f3 "$scratch/numstat" | grep '\.md$' && fail "depth payload: patches a doc"
+  [[ -s $root/depth/payload/base ]] || fail "depth payload: no base commit"
+else
+  fail "depth payload: the patch does not parse: $(cat "$scratch/numstat")"
 fi
+
+# ---- the depth extra, on scratch git checkouts
+"$root/tests/depth_test.sh" || failed=1
 omalook_bin=${OMALOOK:-$HOME/github/omalook/omalook}
 if [[ -x $omalook_bin ]]; then
   "$omalook_bin" validate "$manifest" >/dev/null || fail "omalook validate omalook.json"
@@ -117,7 +137,7 @@ new_home a tokyo-night
 mkdir -p "$themes/mine" && echo keep >"$themes/mine/colors.toml"
 expect "install" run "$root/install.sh"
 for t in neumorphism neumorphism-light; do
-  for f in colors.toml hyprland.lua shell.bar.toml neumorphism.lua .omaneu; do
+  for f in colors.toml hyprland.lua shell.bar.toml shell.depth.toml neumorphism.lua .omaneu; do
     [[ -f $themes/$t/$f ]] || fail "install: $t/$f missing"
   done
   cmp -s "$root/lua/neumorphism.lua" "$themes/$t/neumorphism.lua" || fail "install: $t/neumorphism.lua is not the shared file"
@@ -161,7 +181,8 @@ run "$root/install.sh" >/dev/null 2>&1 && fail "install: overwrote a foreign fol
 
 # ---- shell scripts
 if command -v shellcheck >/dev/null; then
-  shellcheck "$root/install.sh" "$root/uninstall.sh" "$root/extras" "$root/scripts/check" || failed=1
+  shellcheck "$root/install.sh" "$root/uninstall.sh" "$root/extras" "$root/scripts/check" "$root/scripts/refresh-patch" \
+    "$root/depth/depth.sh" "$root/tests/depth_test.sh" || failed=1
 fi
 
 ((failed == 0)) && echo "check: ok" || echo "check: FAILED"

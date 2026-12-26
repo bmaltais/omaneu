@@ -1,0 +1,39 @@
+#!/bin/bash
+# Writes the depth extra's payload (depth/payload: patch, new files, base commit) from a worktree of the Omarchy shell.
+#   scripts/refresh-patch SOURCE-WORKTREE BASE [TIP]
+# Takes what is committed between BASE and TIP (default HEAD) under shell/, without the docs. Changed and removed files go
+# into the patch, added files are copied whole. Reads SOURCE-WORKTREE only.
+set -euo pipefail
+
+(($# >= 2 && $# <= 3)) || { echo "usage: scripts/refresh-patch SOURCE-WORKTREE BASE [TIP]" >&2; exit 2; }
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+src=$1
+s() { git -C "$src" --no-optional-locks "$@"; }
+
+base=$(s rev-parse --verify "$2^{commit}")
+tip=$(s rev-parse --verify "${3:-HEAD}^{commit}")
+paths=(shell ':(exclude)*.md')
+if (($# == 2)) && [[ -n $(s status --porcelain -- "${paths[@]}") ]]; then
+  echo "refresh-patch: $src has uncommitted changes under shell/; commit them, or name the commit to take." >&2
+  exit 1
+fi
+
+mkdir -p "$root/depth"
+out=$(mktemp -d "$root/depth/.payload.XXXXXX")
+trap 'rm -rf "${out:?}"' EXIT
+chmod 755 "$out"
+s diff-tree -r -p --binary --full-index --no-renames --diff-filter=MDT "$base" "$tip" -- "${paths[@]}" >"$out/patch"
+[[ -s $out/patch ]] || { echo "refresh-patch: no changed files under shell/ between $2 and ${3:-HEAD}." >&2; exit 1; }
+mkdir "$out/files"
+while IFS= read -r -d '' file; do
+  mkdir -p "$out/files/$(dirname "$file")"
+  s cat-file blob "$tip:$file" >"$out/files/$file"
+  [[ $(s ls-tree "$tip" -- "$file") != 100755* ]] || chmod +x "$out/files/$file"
+done < <(s diff-tree -r -z --name-only --no-renames --diff-filter=A "$base" "$tip" -- "${paths[@]}")
+echo "$base" >"$out/base"
+
+rm -rf "${root:?}/depth/payload"
+mv "$out" "$root/depth/payload"
+echo "payload written from ${tip:0:12} (base ${base:0:12}):"
+git apply --numstat "$root/depth/payload/patch" | cut -f3 | sed 's/^/  changed /'
+(cd "$root/depth/payload/files" && find . -type f | sed 's|^\./|  new     |' | sort)
