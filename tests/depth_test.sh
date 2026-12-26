@@ -32,17 +32,22 @@ STUB
 chmod +x "$work/bin/quickshell"
 
 # A git that dies the way a killed `git apply` leaves things: some files gone, some half written. Every bash script started
-# with BASH_ENV=this gets it (a stub on PATH would not reach a hook: git puts its own folder first). With KILL_GROUP the
-# whole process group dies, as when the terminal of an update is killed.
+# with BASH_ENV=this gets it (a stub on PATH would not reach a hook: git puts its own folder first). With KILL_GROUP=ID the
+# whole process group ID dies, as when the terminal of an update is killed: only ever the group of the dying bash, which has
+# to be one the test made with setsid (ID is its leader's pid). Anything else is refused, before anything is touched.
 cat >"$work/kill.sh" <<'STUB'
 git() {
   if [[ " $* " == *" apply "* && " $* " != *--check* && " $* " != *--cached* && " $* " != *--numstat* ]]; then
+    if [[ -n ${KILL_GROUP:-} ]] && { ((KILL_GROUP <= 1)) || [[ $(ps -o pgid= $$ | tr -d ' ') != "$KILL_GROUP" ]]; }; then
+      echo "kill.sh: not in the test's own process group $KILL_GROUP; not killing" >&2
+      exit 97
+    fi
     rm -f "$2/shell/Ui/Button.qml"
     if [[ " $* " == *payload/patch* ]]; then
       printf 'half' >"$2/shell/Commons/Style.qml"
       mkdir -p "$2/shell/Ui" && printf 'half' >"$2/shell/Ui/DepthSurface.qml"
     fi
-    if [[ -n ${KILL_GROUP:-} ]]; then kill -9 0; else kill -9 $$; fi
+    if [[ -n ${KILL_GROUP:-} ]]; then kill -9 -- "-$KILL_GROUP"; else kill -9 $$; fi
     sleep 5
   fi
   command git "$@"
@@ -259,7 +264,12 @@ case_killed_hook() { # the update itself is killed while the hook applies the pa
   sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
   must on depth
   up shell/Ui/Button.qml 's/^button 38$/button 38 new/'
-  x env BASH_ENV="$work/kill.sh" KILL_GROUP=1 setsid -w git -C "$co" pull --ff-only >"$h/pull" 2>&1 &&
+  # a group that is not the dying shell's own is refused
+  x env BASH_ENV="$work/kill.sh" KILL_GROUP=999999999 bash -c 'git apply -R "$1"' _ "$co" >"$h/out" 2>&1
+  [[ $? == 97 ]] || fail "kill.sh did not refuse a foreign group: $(cat "$h/out")"
+  # setsid: a process group of the test's own, whose id is the leader's pid
+  # shellcheck disable=SC2016 # expanded by that shell
+  x env BASH_ENV="$work/kill.sh" setsid -w bash -c 'KILL_GROUP=$$ exec git -C "$1" pull --ff-only' _ "$co" >"$h/pull" 2>&1 &&
     fail "the pull was not killed"
   rm -f "${co:?}/.git/index.lock"
   must off depth
