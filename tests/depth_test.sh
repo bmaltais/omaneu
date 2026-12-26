@@ -306,6 +306,28 @@ case_moved_then_pull() { # the hook still works in a checkout that was moved
   is_left_off
   has shell/Ui/Button.qml "button 2 mine"
 }
+case_committed() { # 'git commit -a' with depth on: off must not take away files the commit names
+  local before base
+  base=$(c rev-parse HEAD)
+  must on depth
+  c commit -qam mine
+  before=$(snapshot)
+  refused off depth
+  says "commit"
+  same "$before"
+  is "depth on ours"
+  must on depth
+  says "already on"
+  same "$before"
+  # a merge runs the hook; it leaves the committed files be
+  c merge -q --no-ff -m merge "$(c commit-tree "$base^{tree}" -p "$base" -m side)" >"$h/out" 2>&1 || fail "merge: $(cat "$h/out")"
+  [[ -f $co/shell/Ui/DepthSurface.qml ]] || fail "the hook removed a file the commit names"
+  c reset -q --hard HEAD~1
+  c revert --no-edit HEAD >/dev/null || fail "revert"
+  must off depth
+  is "depth off"
+  [[ -z $(c status --porcelain) && ! -e $co/shell/Ui/DepthSurface.qml ]] || fail "not clean after revert and off"
+}
 case_roundtrip() {
   local before
   before=$(snapshot)

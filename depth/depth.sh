@@ -62,6 +62,15 @@ head_has() {
   return "$result"
 }
 
+# committed: depth's changes are in the checkout's own commits and its new files are not, so taking those away would leave
+# Omarchy naming files that are gone
+committed() {
+  local file
+  head_has "$pay" || return 1
+  while read -r file; do tracked "$file" || return 0; done < <(new_files "$pay")
+  return 1
+}
+
 # patch_state DIR: applied, absent, or mixed (some of it is there, changed by someone)
 patch_state() {
   local -a files
@@ -348,6 +357,11 @@ turn_off() {
     return
   fi
   tidy || return 1
+  if committed; then
+    warn "depth's changes are in a commit of $co, so taking its files out would break the shell."
+    warn "undo that commit (git -C $co revert), then run this again. Nothing was changed."
+    return 1
+  fi
   patch_is=$(patch_state "$pay")
   if [[ $patch_is == mixed ]]; then
     local -a files
@@ -443,7 +457,7 @@ turn_on() {
   if [[ -f $state/checkout ]]; then
     local patch_is keep=1
     patch_is=$(patch_state "$pay")
-    if [[ $patch_is != absent ]]; then
+    if [[ $patch_is != absent ]] || committed; then
       if ! diff -rq "$src" "$pay" >/dev/null; then
         if [[ $patch_is == applied && -z $(new_files_modified) ]] && new_files_check "$src" && new_fits "$src"; then
           keep=0
@@ -496,7 +510,7 @@ status() {
   if [[ -f $state/left-off ]]; then echo "depth off (left off: an Omarchy update no longer fits)"; return; fi
   [[ -f $state/checkout ]] || { echo "depth off"; return; }
   co=$(cat "$state/checkout")
-  if is_checkout "$co" && [[ $(patch_state "$pay") != absent ]]; then echo "depth on ours"; else echo "depth off"; fi
+  if is_checkout "$co" && { [[ $(patch_state "$pay") != absent ]] || committed; }; then echo "depth on ours"; else echo "depth off"; fi
 }
 
 # ---------------------------------------------------------------- after a pull
@@ -619,7 +633,8 @@ post_merge() {
   fi
 
   while read -r file; do tracked "$file" && collision=1; done < <(new_files "$pay")
-  if ((collision)); then leave_off
+  if committed; then : # the user's commits hold depth now; taking files away would break them
+  elif ((collision)); then leave_off
   elif [[ $(patch_state "$pay") == applied ]]; then :
   elif g apply --check "$pay/patch" 2>/dev/null; then
     write_payload patch_in || leave_off
