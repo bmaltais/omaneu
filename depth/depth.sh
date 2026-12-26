@@ -342,6 +342,34 @@ forget() { # drop the state folder; the folder above holds the install's own sta
   rmdir "${above:?}" 2>/dev/null || true
 }
 
+# ---------------------------------------------------------------- does the shell still load
+# loads DIR: the shared controls of DIR/shell load, in a quickshell of our own with no display, Hyprland or session bus
+loads() {
+  local dir=$1 pid
+  printf '%s\n' 'import Quickshell' 'import qs.Ui' '' 'ShellRoot {' '  Button {}' '  ToggleSwitch {}' '  PanelSlider {}' \
+    '  TextField {}' '  HeroButton {}' '}' >"$dir/shell/probe.qml"
+  mkdir -p "$dir/run" && chmod 700 "$dir/run" || return 1
+  env -i PATH="$PATH" LANG=C.UTF-8 HOME="$dir" OMARCHY_PATH="$dir" QT_QPA_PLATFORM=offscreen XDG_RUNTIME_DIR="$dir/run" \
+    timeout -k 2 15 quickshell -p "$dir/shell/probe.qml" >"$dir/log" 2>&1 9<&- &
+  pid=$!
+  while ! grep -q 'Configuration Loaded' "$dir/log" && kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+  kill "$pid" 2>/dev/null # timeout passes it on to its quickshell
+  wait "$pid" 2>/dev/null
+  grep -q 'Configuration Loaded' "$dir/log"
+}
+
+# breaks_shell: the patched shell does not load and the same tree without depth does. Never true without quickshell.
+breaks_shell() {
+  local dir file result=1
+  command -v quickshell >/dev/null && dir=$(mktemp -d) || return 1
+  if cp -a "$co/shell" "$dir/shell" && ! loads "$dir"; then
+    while read -r file; do tracked "$file" || rm -f "${dir:?}/${file:?}"; done < <(new_files "$pay")
+    (cd "$dir" && GIT_CEILING_DIRECTORIES=${dir%/*} git apply -R --whitespace=nowarn "$pay/patch") && loads "$dir" && result=0
+  fi
+  rm -rf "${dir:?}"
+  return "$result"
+}
+
 # ---------------------------------------------------------------- off
 turn_off() {
   local patch_is modified
@@ -491,6 +519,11 @@ turn_on() {
     turn_off
     return 1
   fi
+  if breaks_shell; then
+    warn "with it the shell of $co does not load, and without it it does; leaving depth off."
+    turn_off
+    return 1
+  fi
   rm -f "${state:?}/left-off"
   say "on in $co. Run 'omarchy-restart-shell' to see it."
 }
@@ -617,16 +650,16 @@ set_aside() {
   note "Your edits to depth's lines are saved, not applied: see 'git -C $co stash list'."
 }
 
-leave_off() {
+leave_off() { # leave_off REASON
   [[ $(patch_state "$pay") != applied ]] || write_payload patch_out
   unhook
   rm -rf "${pay:?}" "${state:?}/config" "${state:?}/checkout" "${state:?}/depth.sh"
   : >"$state/left-off"
-  note "The update no longer fits depth (raised buttons, sunk wells), so it is left off. Run 'omarchy-restart-shell'."
+  note "$1 depth (raised buttons, sunk wells), so it is left off. Run 'omarchy-restart-shell'."
 }
 
 post_merge() {
-  local top separable=1 kept=0 collision=0 file
+  local top separable=1 kept=0 collision=0 file misfit="The update no longer fits"
   [[ -f $state/checkout ]] || return 0
   co=$(cat "$state/checkout")
   top=$(git rev-parse --show-toplevel 2>/dev/null) && top=$(realpath -- "$top") || return 0
@@ -647,12 +680,15 @@ post_merge() {
   if committed; then : # the user's commits hold depth now; taking files away would break them
   elif ((collision)); then
     if ((separable == 0)) && [[ $(patch_state "$pay") == mixed ]]; then set_aside; fi
-    leave_off
+    leave_off "$misfit"
   elif [[ $(patch_state "$pay") == applied ]]; then :
   elif g apply --check "$pay/patch" 2>/dev/null; then
-    write_payload patch_in || leave_off
+    write_payload patch_in || leave_off "$misfit"
   elif ((separable == 0 && kept)) && [[ $(patch_state "$pay") == mixed ]]; then : # the user's version of our lines is in
-  else leave_off # never while our lines are still there: the new files would go from under them
+  else leave_off "$misfit" # never while our lines are still there: the new files would go from under them
+  fi
+  if [[ -f $pay/patch && $(patch_state "$pay") == applied ]] && breaks_shell; then
+    leave_off "After the update the shell does not load with"
   fi
 
   ((${#notes[@]} == 0)) || ! command -v notify-send >/dev/null || notify-send "Neumorphism depth" "${notes[*]}" || true

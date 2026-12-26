@@ -16,6 +16,17 @@ echo "$*" >>"$HOME/notified"
 STUB
 chmod +x "$work/bin/notify-send"
 
+# stands in for quickshell: a tree with BROKEN does not load, nor one where an update's needs-stock meets depth's button
+cat >"$work/bin/quickshell" <<STUB
+#!/bin/bash
+echo \$\$ >>"$work/qs.pids"
+dir=\$(dirname "\$2")
+if grep -rq BROKEN "\$dir" || { grep -rq needs-stock "\$dir" && grep -rq 'button 20 depth' "\$dir"; }; then exit 255; fi
+echo "INFO: Configuration Loaded"
+exec sleep 30
+STUB
+chmod +x "$work/bin/quickshell"
+
 # A git that dies the way a killed `git apply` leaves things: some files gone, some half written. Every bash script started
 # with BASH_ENV=this gets it (a stub on PATH would not reach a hook: git puts its own folder first). With KILL_GROUP the
 # whole process group dies, as when the terminal of an update is killed.
@@ -64,6 +75,12 @@ build_fixture() {
   git "${identity[@]}" -C "$proto" add -A
   git "${identity[@]}" -C "$proto" commit -qm v1
   make_look "$work/look" "$proto" || return 1
+
+  # one that makes the shell fail to load
+  cp -a "$proto" "$work/proto-broken"
+  sed -i 's/^button 20 depth$/button 20 depth BROKEN/' "$work/proto-broken/shell/Ui/Button.qml"
+  git "${identity[@]}" -C "$work/proto-broken" commit -qam broken
+  make_look "$work/broken" "$work/proto-broken" || return 1
 
   # a newer version: another line, a changed new file, one new file gone
   sed -i 's/^button 30$/button 30 depth2/' "$proto/shell/Ui/Button.qml"
@@ -550,6 +567,37 @@ case_user_changed_our_lines() {
   is_left_off
   [[ $(c show refs/stash:shell/Ui/Button.qml) == *"button 20 mine"* ]] || fail "the user's edit was lost"
 }
+case_shell_does_not_load() {
+  local before
+  before=$(snapshot)
+  look=$work/broken
+  refused on depth
+  says "does not load"
+  same "$before"
+  is "depth off"
+  # without quickshell there is nothing to check with
+  mkdir "$h/noqs"
+  ln -s /usr/bin/* "$h/noqs/"
+  rm "${h:?}/noqs/quickshell"
+  x env PATH="$h/noqs" "$look/extras" on depth >"$h/out" 2>&1 || fail "without quickshell: $(cat "$h/out")"
+  must off depth
+  same "$before"
+  # a tree that does not load without depth either says nothing about depth
+  look=$work/look
+  echo BROKEN >"$co/shell/Ui/Mine.qml"
+  must on depth
+  is_on
+  rm "${co:?}/shell/Ui/Mine.qml"
+  # an update that loads alone but not with depth
+  up shell/Commons/Style.qml 's/^style 38$/needs-stock/'
+  pull
+  has shell/Commons/Style.qml needs-stock
+  is_left_off
+  [[ -z $(c status --porcelain) ]] || fail "not clean: $(c status --porcelain)"
+  grep -q "does not load" "$h/notified" || fail "not told why"
+  refused on depth
+  says "does not load"
+}
 case_refuses() {
   local before
   printf '#!/bin/sh\necho theirs\n' >"$co/.git/hooks/post-merge"
@@ -692,5 +740,8 @@ for name in "${!pids[@]}"; do
   fi
   cat "$work/$name.log"
 done
+while read -r pid; do # every quickshell the guard started is gone again
+  ! kill -0 "$pid" 2>/dev/null || { echo "FAIL depth: a quickshell probe (pid $pid) is still running"; failed=1; }
+done <"$work/qs.pids"
 ((failed == 0)) && echo "depth: ${#pids[@]} cases ok"
 exit "$failed"
