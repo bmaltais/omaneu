@@ -20,8 +20,8 @@ local M = {}
 -- Mockup values (workbench omalook/mockups/recessed.html): windows are 24 px round, circular corners (power 2).
 local ROUNDING = 24
 local ROUNDING_POWER = 2.0
--- The shadow falls down and right; it needs room, so the gaps are wider than Omarchy's 5 and 10.
-local SHADOW = { range = 40, render_power = 3, offset = { 10, 12 } }
+-- The shadow falls down and right. A larger offset shows the shadow's solid middle as a hard grey slab beside the window.
+local SHADOW = { range = 28, render_power = 2, offset = { 4, 5 } }
 local GAPS = { inner = 10, outer = 20 }
 
 -- ---- title bars

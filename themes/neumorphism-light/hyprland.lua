@@ -3,7 +3,7 @@
 -- black: Hyprland (0.57) adds a shadow's colour in full while only its alpha fades, so the mockup's cool grey glows white.
 require("omarchy.current.theme.neumorphism").apply({
   border = { focus = "rgba(fffffff2)", rest = "rgba(ffffff80)" },
-  shadow = { color = "rgba(00000040)", inactive = "rgba(00000024)" },
+  shadow = { color = "rgba(00000038)", inactive = "rgba(00000020)" },
   -- Title bars: the colours of colors.toml (surface, well, ink, muted, accent as text) and the mockup's shadow pair.
   bar = {
     surface = "#eceff3", well = "#e3e7ed", ink = "#1f242b", muted = "#566070", accent = "#a93a0a",

@@ -30,7 +30,7 @@ for _, name in ipairs({ "neumorphism", "neumorphism-light" }) do
   expect(name .. ": thin edge", g.border_size == 1)
   expect(name .. ": shadow on", shadow.enabled == true)
   expect(name .. ": shadow falls down and right", shadow.offset and shadow.offset[1] > 0 and shadow.offset[2] > 0)
-  expect(name .. ": shadow is soft (a wide range)", (shadow.range or 0) >= 30)
+  expect(name .. ": shadow is soft (it fades over much more than its offset, or a hard slab shows)", (shadow.range or 0) >= 5 * (shadow.offset or { 0, 99 })[2])
   expect(name .. ": gaps leave room for the shadow", (g.gaps_out or 0) > (shadow.offset or { 99 })[2] and g.gaps_in >= 8)
   expect(name .. ": colours are rgba(rrggbbaa)", is_colour(shadow.color) and is_colour(shadow.color_inactive)
     and is_colour(g.col.active_border) and is_colour(g.col.inactive_border))
