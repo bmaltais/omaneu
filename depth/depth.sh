@@ -174,7 +174,10 @@ recover() {
     warn "an earlier run was interrupted; the files of $co are back as they were before it."
   else
     if autostash=$(g rev-parse -q --verify MERGE_AUTOSTASH) && [[ $(g rev-parse "$autostash^1") == "$base" ]]; then
-      tree=$(tree_with_copies "$autostash^{tree}" "${files[@]}") &&
+      # the copies replace the autostash's files, edits made since the kill with them
+      g stash store -m "omaneu: your edits from before the update, after an interrupted depth run" "$autostash" &&
+        warn "an earlier run was interrupted; the edits found are in 'git -C $co stash list' too." &&
+        tree=$(tree_with_copies "$autostash^{tree}" "${files[@]}") &&
         g update-ref MERGE_AUTOSTASH "$(g commit-tree "$tree" -p "$base" -p "$autostash^2" -m autostash)" || return 1
     else
       tree=$(tree_with_copies "$base" "${files[@]}") || return 1

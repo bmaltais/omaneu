@@ -218,6 +218,15 @@ case_killed_then_pull() { # an update arrives before anyone reruns on or off: th
   says "stash list"
   [[ $(c show 'stash@{0}:shell/Ui/Button.qml') == *"button 2 mine"*"button 20 depth"* ]] || fail "the files before the kill were lost"
 }
+case_killed_then_edited() { # an edit made after a killed run, when an update comes before on or off
+  must on depth
+  killed off depth
+  c checkout -q HEAD -- shell
+  sed -i 's/^button 2$/button 2 later/' "$co/shell/Ui/Button.qml"
+  up shell/Commons/Style.qml 's/^style 35$/style 35 new/'
+  pull
+  [[ $(c stash list -p) == *"+button 2 later"* ]] || fail "the edit made after the kill was lost"
+}
 case_killed_then_recloned() { # copies of a checkout that is gone must not wedge the next one
   sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
   must on depth
