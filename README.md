@@ -68,6 +68,17 @@ patch does not touch, can still break the shell's look or loading. `./extras off
 
 `scripts/refresh-patch SOURCE-WORKTREE BASE` rewrites the payload from a worktree of the Omarchy shell.
 
+## Title bars
+
+Floating windows get Omarchy's title bars in this look: a 38 px bar in the card tone and round soft-UI buttons, raised on the
+focused window, sunk under the pointer, flat with a muted glyph on the others. The close glyph is in the accent. The four
+buttons, their order, their right-hand side and what they do stay Omarchy's.
+
+The titlebars plugin cannot draw a shadow itself, but it draws a button from an SVG: the theme writes them from its own colours
+into its folder when Hyprland loads. If the plugin has no image buttons, the files cannot be written, or Omarchy's
+`workspace-modes` has changed, you get Omarchy's own title bars. The plugin has no inset shadow for the bar itself and no
+pressed state (hover shows the sunk button instead).
+
 ## Colours
 
 | | Light (`neumorphism-light`) | Dark (`neumorphism`) |
