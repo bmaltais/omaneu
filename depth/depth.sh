@@ -606,6 +606,17 @@ restore_edits() {
   g update-ref -d MERGE_AUTOSTASH && trap - EXIT
 }
 
+# The user's version of depth's lines cannot be separated from them, and the new files go: the whole tree goes to the stash
+# list, the patched files back to HEAD.
+set_aside() {
+  local file
+  stash_work "your edits from before depth was taken out" || return 1
+  while read -r file; do
+    ! g cat-file -e "HEAD:$file" 2>/dev/null || g checkout -q HEAD -- "$file"
+  done < <(patch_files "$pay")
+  note "Your edits to depth's lines are saved, not applied: see 'git -C $co stash list'."
+}
+
 leave_off() {
   [[ $(patch_state "$pay") != applied ]] || write_payload patch_out
   unhook
@@ -634,7 +645,9 @@ post_merge() {
 
   while read -r file; do tracked "$file" && collision=1; done < <(new_files "$pay")
   if committed; then : # the user's commits hold depth now; taking files away would break them
-  elif ((collision)); then leave_off
+  elif ((collision)); then
+    if ((separable == 0)) && [[ $(patch_state "$pay") == mixed ]]; then set_aside; fi
+    leave_off
   elif [[ $(patch_state "$pay") == applied ]]; then :
   elif g apply --check "$pay/patch" 2>/dev/null; then
     write_payload patch_in || leave_off

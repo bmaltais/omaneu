@@ -472,6 +472,27 @@ case_upstream_ships_our_file() {
   must off depth
   [[ $(cat "$co/shell/Ui/DepthSurface.qml") == "upstream's own" ]] || fail "off removed upstream's file"
 }
+case_collision_with_edited_lines() { # upstream ships one of our files while the user has edited one of our lines
+  local autostash
+  for autostash in true false; do
+    must on depth
+    sed -i 's/^button 20 depth$/button 20 mine/' "$co/shell/Ui/Button.qml"
+    c config --local merge.autoStash "$autostash" # false: git leaves the changed files where they are
+    echo "upstream's own $autostash" >"$h/upstream/shell/Ui/DepthSurface.qml"
+    up other.txt "s/^other .*3.*/other $autostash/"
+    pull
+    [[ $(c show 'stash@{0}:shell/Ui/Button.qml') == *"button 20 mine"* ]] || fail "$autostash: the edit is not in the stash list"
+    [[ -z $(c status --porcelain) ]] || fail "$autostash: patched files are left: $(c status --porcelain)"
+    is "depth off (left off"
+    [[ ! -e $co/.git/hooks/post-merge ]] || fail "$autostash: the hook is left"
+    grep -q "stash list" "$h/notified" || fail "$autostash: not told"
+    must off depth
+    c stash clear
+    git "${identity[@]}" -C "$h/upstream" rm -qf shell/Ui/DepthSurface.qml
+    git "${identity[@]}" -C "$h/upstream" commit -qm drop
+    pull
+  done
+}
 case_user_changed_our_lines() {
   local before
   must on depth
