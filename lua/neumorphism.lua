@@ -20,6 +20,8 @@ local M = {}
 -- Mockup values (workbench omalook/mockups/recessed.html): windows are 24 px round, circular corners (power 2).
 local ROUNDING = 24
 local ROUNDING_POWER = 2.0
+-- A browser draws its scrollbar right into the corner, and 24 px cuts into the arrow at its end.
+local BROWSER_ROUNDING = 14
 -- The shadow falls down and right. A larger offset shows the shadow's solid middle as a hard grey slab beside the window.
 local SHADOW = { range = 28, render_power = 2, offset = { 4, 5 } }
 local GAPS = { inner = 10, outer = 20 }
@@ -166,6 +168,7 @@ function M.apply(t)
       },
     },
   })
+  hl.window_rule({ match = { tag = "chromium-based-browser" }, rounding = BROWSER_ROUNDING })
   wrap_titlebars(t.bar)
 end
 
