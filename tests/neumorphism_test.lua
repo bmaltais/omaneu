@@ -25,7 +25,7 @@ for _, name in ipairs({ "neumorphism", "neumorphism-light" }) do
   local c = load_theme(name)
   local g, d = c.general or {}, c.decoration or {}
   local shadow = d.shadow or {}
-  expect(name .. ": rounded windows", (d.rounding or 0) >= 16)
+  expect(name .. ": rounded windows, but not so far that a corner cuts a browser's scrollbar", (d.rounding or 0) >= 10 and d.rounding <= 16)
   expect(name .. ": circular corners (the mockup's border-radius)", d.rounding_power == 2.0)
   expect(name .. ": thin edge", g.border_size == 1)
   expect(name .. ": shadow on", shadow.enabled == true)

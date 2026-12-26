@@ -19,7 +19,7 @@ themes, nothing else.
 
 | | Does | Why |
 | --- | --- | --- |
-| Windows | 24 px circular corners, a 1 px light edge (the highlight), one wide soft shadow cast down and to the right, gaps wide enough to show it | Hyprland draws one outer shadow per window. It has no inset shadow and no highlight on the opposite edge. |
+| Windows | 14 px circular corners (the mockup has 24, which cuts into what apps draw in the corner, such as a scrollbar arrow), a 1 px light edge (the highlight), one wide soft shadow cast down and to the right, gaps wide enough to show it | Hyprland draws one outer shadow per window. It has no inset shadow and no highlight on the opposite edge. |
 | Bar | A soft opaque bar, a touch lighter than the desktop | Depth by tone, no glass. |
 | Terminals, apps | Omarchy colours foot, Ghostty, and the rest from the palette (the look ships no terminal files) | |
 | Raised buttons, sunk wells | In the Omarchy shell's shared controls, with the `depth` extra (below). **Not** on windows or inside other apps | The shell's own controls draw only flat fills and borders, so the extra patches them. |

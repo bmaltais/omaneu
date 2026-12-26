@@ -17,8 +17,9 @@
 
 local M = {}
 
--- Mockup values (workbench omalook/mockups/recessed.html): windows are 24 px round, circular corners (power 2).
-local ROUNDING = 24
+-- Mockup values (workbench omalook/mockups/recessed.html): circular corners (power 2). The mockup is 24 px round; 14 is the
+-- owner's choice, because apps that draw into the corner lose part of it at 24 (a browser's scrollbar arrow).
+local ROUNDING = 14
 local ROUNDING_POWER = 2.0
 -- The shadow falls down and right. A larger offset shows the shadow's solid middle as a hard grey slab beside the window.
 local SHADOW = { range = 28, render_power = 2, offset = { 4, 5 } }
