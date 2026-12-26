@@ -334,7 +334,7 @@ turn_off() {
     forget
     return 0
   fi
-  recover || return 1
+  tidy || return 1
   patch_is=$(patch_state "$pay")
   if [[ $patch_is == mixed ]]; then
     local -a files
@@ -389,7 +389,7 @@ turn_on() {
   fi
   if [[ -f $state/checkout && $(cat "$state/checkout") != "$target" ]]; then turn_off || return 1; fi
   co=$target
-  recover || return 1
+  tidy || return 1
   if g rev-parse -q --verify MERGE_HEAD >/dev/null || [[ -n $(g ls-files -u) ]]; then
     warn "$co is in the middle of a merge; finish it first. Nothing was changed."
     return 1
@@ -451,14 +451,58 @@ note() { warn "$1"; notes+=("$1"); }
 
 stash= # the autostash of the running pull; global, so the EXIT trap can still read it
 
-# park TREE: keep the user's edits in git's stash list instead of letting git apply them, and drop the autostash
+# own_tree: the autostash's tree without our patch; fails when the two cannot be separated
+own_tree() {
+  local index result=1
+  index=$(mktemp -u)
+  gi read-tree "$stash" && gi apply -R --cached "$pay/patch" 2>/dev/null && gi write-tree && result=0
+  rm -f "${index:?}"
+  return "$result"
+}
+
+# keep_edits TREE MSG: TREE goes into git's stash list instead of letting git apply it, and the autostash is dropped
+keep_edits() {
+  local commit
+  commit=$(g commit-tree "$1" -p "$stash^1" -p "$stash^2" -m "$2") &&
+    g stash store -m "$2" "$commit" &&
+    g update-ref -d MERGE_AUTOSTASH
+}
+
+# park TREE: keep_edits after an update
 park() {
-  local commit message="your edits from before the update"
-  commit=$(g commit-tree "$1" -p "$stash^1" -p "$stash^2" -m "$message") &&
-    g update-ref --create-reflog -m "$message" refs/stash "$commit" &&
-    g update-ref -d MERGE_AUTOSTASH &&
+  keep_edits "$1" "your edits from before the update" &&
     note "Your own edits clash with the update. They are saved, not applied: see 'git -C $co stash list'."
 }
+
+git_running() { # a git process is at work in the checkout
+  local pid dir
+  for pid in $(pgrep -x git); do
+    dir=$(readlink "/proc/$pid/cwd") && [[ $dir/ == "$co"/* ]] && return 0
+  done
+  return 1
+}
+
+# A pull that died after making its autostash leaves MERGE_AUTOSTASH holding the user's edits, and the next pull then
+# fails with "cannot lock ref". Move it to the stash list.
+leftover_autostash() {
+  local tree
+  stash=$(g rev-parse -q --verify MERGE_AUTOSTASH) || return 0
+  ! g rev-parse -q --verify MERGE_HEAD >/dev/null || return 0
+  if git_running; then
+    warn "git is at work in $co; run this again when it has finished. Nothing was changed."
+    return 1
+  fi
+  tree=$(own_tree) || tree="$stash^{tree}"
+  if [[ $(g rev-parse "$tree") == "$(g rev-parse "$stash^1^{tree}")" ]]; then
+    g update-ref -d MERGE_AUTOSTASH && warn "an interrupted pull left an autostash with only depth's changes in it; dropped."
+  else
+    keep_edits "$tree" "your edits, left by an interrupted pull" &&
+      warn "an interrupted pull had put your edits aside; they are now in 'git -C $co stash list'."
+  fi
+}
+
+# what an interrupted run or pull left behind, cleared before anything else
+tidy() { recover && leftover_autostash; }
 
 # apply_merged HEAD MERGED: the difference between the two trees, into the work tree
 apply_merged() {
@@ -476,12 +520,9 @@ apply_merged() {
 
 # restore_edits: the autostash minus our patch, merged onto the new HEAD. The work tree is clean HEAD at this point.
 restore_edits() {
-  local index mine merged head
+  local mine merged head
   trap 'park "$stash^{tree}"' EXIT # whatever goes wrong, git must not merge the autostash itself
-  index=$state/index
-  mine=$(g rev-parse "$stash^{tree}")
-  if gi read-tree "$stash" && gi apply -R --cached "$pay/patch" 2>/dev/null; then mine=$(gi write-tree); else separable=0; fi
-  rm -f "${index:?}"
+  if ! mine=$(own_tree); then mine=$(g rev-parse "$stash^{tree}") separable=0; fi
   head=$(g rev-parse "HEAD^{tree}")
   if [[ $mine != "$(g rev-parse "$stash^1^{tree}")" ]]; then
     if merged=$(g merge-tree --write-tree --merge-base="$stash^1^{tree}" "$head" "$mine" 2>/dev/null) &&

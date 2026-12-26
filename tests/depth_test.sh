@@ -196,6 +196,70 @@ case_killed_then_pull() { # an update arrives before anyone reruns on or off: th
   says "stash list"
   [[ $(c show 'stash@{0}:shell/Ui/Button.qml') == *"button 2 mine"*"button 20 depth"* ]] || fail "the files before the kill were lost"
 }
+case_killed_hook() { # the update itself is killed while the hook applies the patch again
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  must on depth
+  up shell/Ui/Button.qml 's/^button 38$/button 38 new/'
+  x env BASH_ENV="$work/kill.sh" KILL_GROUP=1 setsid -w git -C "$co" pull --ff-only >"$h/pull" 2>&1 &&
+    fail "the pull was not killed"
+  rm -f "${co:?}/.git/index.lock"
+  must off depth
+  c stash list >"$h/stashes"
+  [[ -s $h/stashes ]] || fail "nothing in the stash list"
+  has shell/Ui/Button.qml "button 38 new"
+  [[ -z $(c status --porcelain) ]] || fail "not clean: $(c status --porcelain)"
+  c stash pop -q || fail "stash pop failed"
+  has shell/Ui/Button.qml "button 2 mine"
+}
+dead_pull() { # what a pull killed after making its autostash leaves: the ref, and a clean work tree
+  local commit
+  commit=$(c stash create)
+  c reset -q --hard
+  c update-ref MERGE_AUTOSTASH "$commit"
+}
+case_dead_pull() { # the next pull would fail with "cannot lock ref"; on and off move the autostash to the stash list
+  local action
+  for action in off on; do
+    must on depth
+    sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+    dead_pull
+    must "$action" depth
+    says "stash list"
+    c rev-parse -q --verify MERGE_AUTOSTASH >/dev/null && fail "$action: the autostash is left"
+    [[ $(c show 'stash@{0}:shell/Ui/Button.qml') == *"button 2 mine"* ]] || fail "$action: the edit is not in the stash list"
+    [[ $(c show 'stash@{0}:shell/Ui/Button.qml') != *"20 depth"* ]] || fail "$action: our patch is in the stash"
+    up other.txt "s/^other $((${#action} + 1))\$/other new/"
+    pull
+    must off depth
+    c stash pop -q || fail "$action: the stash does not pop"
+    has shell/Ui/Button.qml "button 2 mine"
+    c checkout -q -- shell
+    c stash clear
+  done
+  # only depth's changes in it: nothing to keep
+  must on depth
+  dead_pull
+  must off depth
+  says "dropped"
+  [[ -z $(c stash list) ]] || fail "an empty stash entry: $(c stash list)"
+  # a git at work in the checkout: leave its autostash alone
+  must on depth
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  dead_pull
+  mkfifo "$h/fifo"
+  git -C "$co" cat-file --batch <"$h/fifo" >/dev/null &
+  exec 8>"$h/fifo"
+  local before
+  before=$(snapshot)
+  refused off depth
+  says "git is at work"
+  refused on depth
+  same "$before"
+  c rev-parse -q --verify MERGE_AUTOSTASH >/dev/null || fail "the autostash was taken from a running git"
+  exec 8>&-
+  wait
+  must off depth
+}
 case_roundtrip() {
   local before
   before=$(snapshot)
