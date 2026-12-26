@@ -11,24 +11,21 @@ end
 package.preload["omarchy.current.theme.neumorphism"] = function() return require("neumorphism") end
 
 local function load_theme(name)
-  local configs, rules = {}, {}
-  _G.hl = { config = function(t) configs[#configs + 1] = t end, window_rule = function(r) rules[#rules + 1] = r end }
+  local configs = {}
+  _G.hl = { config = function(t) configs[#configs + 1] = t end }
   local ok, err = pcall(dofile, "themes/" .. name .. "/hyprland.lua")
   expect(name .. ": hyprland.lua runs against the module (" .. tostring(err) .. ")", ok)
   expect(name .. ": one hl.config call", #configs == 1)
-  return configs[1] or {}, rules
+  return configs[1] or {}
 end
 
 local function is_colour(c) return type(c) == "string" and c:match("^rgba%(%x%x%x%x%x%x%x%x%)$") ~= nil end
 
 for _, name in ipairs({ "neumorphism", "neumorphism-light" }) do
-  local c, rules = load_theme(name)
+  local c = load_theme(name)
   local g, d = c.general or {}, c.decoration or {}
   local shadow = d.shadow or {}
-  expect(name .. ": rounded windows", (d.rounding or 0) >= 16)
-  local browser = rules[1] or {}
-  expect(name .. ": browsers are rounded less, so the corner clears their scrollbar",
-    #rules == 1 and browser.match.tag == "chromium-based-browser" and browser.rounding > 0 and browser.rounding <= 16)
+  expect(name .. ": rounded windows, but not so far that a corner cuts a browser's scrollbar", (d.rounding or 0) >= 10 and d.rounding <= 16)
   expect(name .. ": circular corners (the mockup's border-radius)", d.rounding_power == 2.0)
   expect(name .. ": thin edge", g.border_size == 1)
   expect(name .. ": shadow on", shadow.enabled == true)
@@ -71,7 +68,6 @@ local function session(theme, o)
     s.added[#s.added + 1] = b
   end }
   _G.hl = {
-    window_rule = function() end,
     config = function(t) if t.plugin then s.configs[#s.configs + 1] = t.plugin.hyprbars end end,
     get_config = function(name) if name ~= o.unknown then return 0 end end,
     plugin = o.no_plugin and {} or { hyprbars = bars },
@@ -167,7 +163,7 @@ expect("no plugin: Omarchy's apply runs, nothing of ours", s.ok and s.applied ==
 s = session(theme, { no_apply = true })
 expect("apply missing: the theme still loads, nothing of ours", #s.configs == 0 and #s.added == 0)
 package.loaded["default.hypr.workspace-modes"] = nil
-_G.hl = { config = function() end, window_rule = function() end }
+_G.hl = { config = function() end }
 expect("workspace-modes missing: the theme still loads", pcall(dofile(scratch .. "/neumorphism.lua").apply, s.tokens))
 s = session(theme, { not_installed = true })
 expect("no title bars installed: nothing of ours", s.ok and #s.configs == 0 and #s.added == 0)

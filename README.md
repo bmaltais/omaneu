@@ -104,8 +104,6 @@ So an update can still spoil the look or break a panel. `./extras off depth` and
 
 ## Title bars
 
-Windows have 24 px corners, browsers 14 px: they draw their scrollbar right into the corner.
-
 Floating windows get Omarchy's title bars in this look: a 38 px bar in the card tone and round soft-UI buttons, raised on the
 focused window, sunk under the pointer, flat with a muted glyph on the others. The close glyph is in the accent. The four
 buttons, their order, their right-hand side and what they do stay Omarchy's.
