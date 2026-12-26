@@ -17,7 +17,7 @@
 
 local M = {}
 
--- Mockup values (workbench omalook/mockups/recessed.html): circular corners (power 2). The mockup is 24 px round; 14 is the
+-- Mockup values: circular corners (power 2). The mockup is 24 px round; 14 is the
 -- owner's choice, because apps that draw into the corner lose part of it at 24 (a browser's scrollbar arrow).
 local ROUNDING = 14
 local ROUNDING_POWER = 2.0
