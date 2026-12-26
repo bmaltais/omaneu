@@ -12,6 +12,10 @@
 # takes our patch out of the autostash, applies what is the user's only when it merges cleanly, and puts the patch back only
 # when it fits. Everything it needs is in the state folder.
 #
+# When the shipped patch no longer applies to HEAD, git merges its change (on the payload's base commit) with HEAD, and a clean
+# result is the patch applied (state/payload/patch; state/payload/shipped stays as made, and every refit starts from it).
+# Merged code nobody has read is applied only if quickshell compiles it.
+#
 # Every write to the checkout's files is preceded by copies of them in state/before and a marker, state/applying. A run that
 # finds the marker (an interrupted one: git apply deletes and rewrites files one by one) puts the files back first.
 set -u
@@ -357,28 +361,62 @@ forget() { # drop the state folder; the folder above holds the install's own sta
 }
 
 # ---------------------------------------------------------------- does the shell still load
-# loads DIR: the shared controls of DIR/shell load, in a quickshell of our own with no display, Hyprland or session bus
-loads() {
-  local dir=$1 pid
-  printf '%s\n' 'import Quickshell' 'import qs.Ui' '' 'ShellRoot {' '  Button {}' '  ToggleSwitch {}' '  PanelSlider {}' \
-    '  TextField {}' '  HeroButton {}' '}' >"$dir/shell/probe.qml"
+# probe DIR FILE...: in a quickshell of our own with no display, Hyprland or message bus, create the main shared controls of
+# DIR/shell and compile (never create: plugins, the lock and the password prompt stay inert) each QML FILE that is there.
+# What fails goes to DIR/errors, without line numbers. Fails when quickshell does not get through it.
+probe() {
+  local dir=$1 pid file list=
+  shift
+  for file; do [[ $file != *.qml || ! -f $dir/$file ]] || list+="\"${file#shell/}\","; done
+  cat >"$dir/shell/probe.qml" <<PROBE
+import QtQuick
+import Quickshell
+
+ShellRoot {
+  id: root
+  function check(file, create) {
+    const c = Qt.createComponent("file://$dir/shell/" + file) // a file URL, as the shell loads its plugins
+    if (c.status === Component.Ready && (!create || c.createObject(root))) return
+    for (const line of (c.errorString() || "not created").split("\\n")) if (line) console.log("probe-error " + file + " " + line)
+  }
+  Component.onCompleted: {
+    for (const name of ["Button", "ToggleSwitch", "PanelSlider", "TextField", "HeroButton"]) check("Ui/" + name + ".qml", true)
+    for (const file of [$list]) check(file, false)
+  }
+}
+PROBE
   mkdir -p "$dir/run" && chmod 700 "$dir/run" || return 1
   env -i PATH="$PATH" LANG=C.UTF-8 HOME="$dir" OMARCHY_PATH="$dir" QT_QPA_PLATFORM=offscreen XDG_RUNTIME_DIR="$dir/run" \
+    QML_DISABLE_DISK_CACHE=1 DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null DBUS_SYSTEM_BUS_ADDRESS=unix:path=/dev/null \
     timeout -k 2 15 quickshell -p "$dir/shell/probe.qml" >"$dir/log" 2>&1 9<&- &
   pid=$!
   while ! grep -q 'Configuration Loaded' "$dir/log" && kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
   kill "$pid" 2>/dev/null # timeout passes it on to its quickshell
   wait "$pid" 2>/dev/null
+  sed -n 's/\x1b\[[0-9;]*m//g; s/\.qml:[0-9:]*/.qml/g; s/.*probe-error //p' "$dir/log" | LC_ALL=C sort >"$dir/errors"
   grep -q 'Configuration Loaded' "$dir/log"
 }
 
-# breaks_shell: the patched shell does not load and the same tree without depth does. Never true without quickshell.
+# breaks_shell: the patched shell has an error the same tree without depth does not have. Never true without quickshell (a
+# refit is then never made). A refit that cannot be compared counts as broken.
 breaks_shell() {
-  local dir file result=1
+  local dir file result=1 loaded=0 refit=0
+  local -a files
   command -v quickshell >/dev/null && dir=$(mktemp -d) || return 1
-  if cp -a "$co/shell" "$dir/shell" && ! loads "$dir"; then
-    while read -r file; do tracked "$file" || rm -f "${dir:?}/${file:?}"; done < <(new_files "$pay")
-    (cd "$dir" && GIT_CEILING_DIRECTORIES=${dir%/*} git apply -R --whitespace=nowarn "$pay/patch") && loads "$dir" && result=0
+  mapfile -t files < <(patch_files "$pay"; new_files "$pay")
+  cmp -s "$pay/patch" "$(shipped "$pay")" || refit=1
+  if cp -a "$co/shell" "$dir/shell"; then
+    probe "$dir" "${files[@]}" && loaded=1
+    if ((!loaded)) || [[ -s $dir/errors ]]; then
+      mv "$dir/errors" "$dir/patched"
+      while read -r file; do tracked "$file" || rm -f "${dir:?}/${file:?}"; done < <(new_files "$pay")
+      if (cd "$dir" && GIT_CEILING_DIRECTORIES=${dir%/*} git apply -R --whitespace=nowarn "$pay/patch") &&
+        probe "$dir" "${files[@]}"; then
+        if ((!loaded)) || [[ -n $(LC_ALL=C comm -23 "$dir/patched" "$dir/errors") ]]; then result=0; fi
+      elif ((refit)); then
+        result=0
+      fi
+    fi
   fi
   rm -rf "${dir:?}"
   return "$result"
@@ -423,6 +461,40 @@ turn_off() {
   fi
   unhook || return 1
   forget
+}
+
+# ---------------------------------------------------------------- a patch for a newer HEAD
+# shipped DIR: DIR's patch as the look made it; DIR/patch in the state folder may be a refit of it
+shipped() { if [[ -f $1/shipped ]]; then echo "$1/shipped"; else echo "$1/patch"; fi; }
+
+# fit DIR OUT: OUT becomes DIR with a patch for HEAD: the shipped one when HEAD takes it, else what git makes by merging it,
+# on the payload's base commit, with HEAD. When neither works, the shipped one stays, and does not apply.
+fit() {
+  local out=$2 patch index base tree merged
+  rm -rf "${out:?}"
+  [[ -f $1/patch ]] || return 0
+  patch=$(shipped "$1")
+  cp -R "$1" "$out" && cp "$patch" "$out/shipped" && cp "$patch" "$out/patch" || return 1
+  index=$(mktemp -u)
+  if ! { gi read-tree HEAD && gi apply --cached --check "$out/shipped" 2>/dev/null; }; then
+    local -x GIT_NO_LAZY_FETCH=1 # the hook must not wait for the network
+    # no renames: a file of ours that moved upstream is a conflict, not a patch to some other file
+    if command -v quickshell >/dev/null && base=$(cat "$out/base") && g cat-file -e "$base^{commit}" 2>/dev/null &&
+      gi read-tree "$base" && gi apply --cached "$out/shipped" 2>/dev/null && tree=$(gi write-tree --missing-ok) &&
+      merged=$(g merge-tree --write-tree -X no-renames --merge-base="$base" HEAD "$tree" 2>/dev/null) &&
+      g diff-tree -r -p --binary --full-index --no-renames HEAD "$merged" >"$out/refit" && [[ -s $out/refit ]]; then
+      mv "$out/refit" "$out/patch"
+    fi
+  fi
+  rm -f "${index:?}" "$out/refit"
+}
+
+# prefetch DIR: a blobless clone lacks the base's version of a file it never checked out. 'on' fetches them, in one go, so
+# that the hook has them.
+prefetch() {
+  local -a files
+  mapfile -t files < <(patch_files "$1")
+  timeout 60 git -C "$co" diff-tree -r -p "$(cat "$1/base")" HEAD -- "${files[@]}" >/dev/null 2>&1 || true
 }
 
 # ---------------------------------------------------------------- a checkout without a record
@@ -473,7 +545,7 @@ apply_all() { # every change to the checkout; turn_off undoes any part of it
 }
 
 turn_on() {
-  local src=$1 target=${OMARCHY_PATH:-/usr/share/omarchy}
+  local src=$1 target=${OMARCHY_PATH:-/usr/share/omarchy} new=$state.fit
   [[ -f $src/patch ]] || { warn "$src has no patch."; return 1; }
   target=$(realpath -m -- "$target")
   if ! is_checkout "$target"; then
@@ -490,7 +562,9 @@ turn_on() {
     warn "$co is in the middle of a merge; finish it first. Nothing was changed."
     return 1
   fi
-  hook_check && config_check && adopt "$src" || return 1
+  hook_check && config_check || return 1
+  prefetch "$src"
+  fit "$src" "$new" && adopt "$new" || return 1
   if [[ -f $state/checkout && $(cat "$state/checkout") != "$target" ]]; then # gone, and depth is not in this one
     turn_off || return 1
     co=$target
@@ -500,8 +574,8 @@ turn_on() {
     local patch_is keep=1
     patch_is=$(patch_state "$pay")
     if [[ $patch_is != absent ]] || committed; then
-      if ! diff -rq "$src" "$pay" >/dev/null; then
-        if [[ $patch_is == applied && -z $(new_files_modified) ]] && new_files_check "$src" && new_fits "$src"; then
+      if ! diff -rq "$new" "$pay" >/dev/null; then
+        if [[ $patch_is == applied && -z $(new_files_modified) ]] && new_files_check "$new" && new_fits "$new"; then
           keep=0
         else
           say "the newer version does not fit this checkout; keeping the one already applied."
@@ -518,12 +592,12 @@ turn_on() {
     co=$target
   fi
 
-  new_files_check "$src" || return 1
-  if ! g apply --check "$src/patch" 2>/dev/null; then
+  new_files_check "$new" || return 1
+  if ! g apply --check "$new/patch" 2>/dev/null; then
     warn "it does not fit $co (made for Omarchy commit $(head -c 12 "$src/base" 2>/dev/null)). Nothing was changed."
     return 1
   fi
-  if ! install_copy "$src"; then
+  if ! install_copy "$new"; then
     warn "could not copy the patch to $state. Nothing was changed."
     forget
     return 1
@@ -534,7 +608,7 @@ turn_on() {
     return 1
   fi
   if breaks_shell; then
-    warn "with it the shell of $co does not load, and without it it does; leaving depth off."
+    warn "with it a part of the shell of $co does not load, and without it it does; leaving depth off."
     turn_off
     return 1
   fi
@@ -547,7 +621,7 @@ off_command() {
   co=
   [[ ! -f $state/checkout ]] || co=$(cat "$state/checkout")
   is_checkout "$co" || co=$(realpath -m -- "${OMARCHY_PATH:-/usr/share/omarchy}")
-  if is_checkout "$co"; then tidy && adopt "$own" || return 1; fi
+  if is_checkout "$co"; then tidy && fit "$own" "$state.fit" && adopt "$state.fit" || return 1; fi
   if [[ ! -f $state/checkout && ! -f $state/left-off ]]; then say "already off."; return 0; fi
   turn_off && say "off. Run 'omarchy-restart-shell' to see it."
 }
@@ -697,8 +771,8 @@ post_merge() {
     if ((separable == 0)) && [[ $(patch_state "$pay") == mixed ]]; then set_aside; fi
     leave_off "$misfit"
   elif [[ $(patch_state "$pay") == applied ]]; then :
-  elif g apply --check "$pay/patch" 2>/dev/null; then
-    write_payload patch_in || leave_off "$misfit"
+  elif fit "$pay" "$state.fit" && g apply --check "$state.fit/patch" 2>/dev/null; then
+    { install_copy "$state.fit" && write_payload patch_in; } || leave_off "$misfit"
   elif ((separable == 0 && kept)) && [[ $(patch_state "$pay") == mixed ]]; then : # the user's version of our lines is in
   else leave_off "$misfit" # never while our lines are still there: the new files would go from under them
   fi
@@ -706,6 +780,7 @@ post_merge() {
     leave_off "After the update the shell does not load with"
   fi
 
+  rm -rf "${state:?}.fit"
   ((${#notes[@]} == 0)) || ! command -v notify-send >/dev/null || notify-send "Neumorphism depth" "${notes[*]}" || true
 }
 
@@ -713,6 +788,7 @@ locked() { # locked CMD...: under the lock; a run that changes nothing leaves no
   local result above=${state%/*}
   lock && "$@"
   result=$?
+  rm -rf "${state:?}.fit"
   rmdir "${above:?}" 2>/dev/null
   return "$result"
 }

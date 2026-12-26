@@ -16,12 +16,16 @@ echo "$*" >>"$HOME/notified"
 STUB
 chmod +x "$work/bin/notify-send"
 
-# stands in for quickshell: a tree with BROKEN does not load, nor one where an update's needs-stock meets depth's button
+# stands in for quickshell: a tree with BROKEN does not load, nor one where an update's needs-stock meets depth's button. A
+# file the probe compiles fails when it says needs-plain while depth's button is there.
 cat >"$work/bin/quickshell" <<STUB
 #!/bin/bash
 echo \$\$ >>"$work/qs.pids"
 dir=\$(dirname "\$2")
 if grep -rq BROKEN "\$dir" || { grep -rq needs-stock "\$dir" && grep -rq 'button 20 depth' "\$dir"; }; then exit 255; fi
+for f in \$(sed -n 's/.*for (const file of \[\(.*\)\]) check.*/\1/p' "\$2" | tr ',"' ' '); do
+  if grep -q needs-plain "\$dir/\$f" && grep -q 'button 20 depth' "\$dir/Ui/Button.qml"; then echo "probe-error \$f no longer compiles"; fi
+done
 echo "INFO: Configuration Loaded"
 exec sleep 30
 STUB
@@ -480,13 +484,113 @@ case_diverged() { # a hand-run 'git pull' of a diverged branch must refuse, not 
   must off depth
   c config --local --get pull.ff >/dev/null && fail "pull.ff remains"
 }
-case_update_near() {
+is_clean_off() { # off leaves HEAD's files and nothing else, but for the user's line in Button.qml when there is one
+  must off depth
+  [[ $(c diff --numstat) == "${1:-}" && -z $(c ls-files --others --exclude-standard) ]] || fail "after off: $(c status --porcelain)"
+  is "depth off"
+}
+case_update_near() { # an edit next to one of our lines: the strict patch no longer applies, git's merge is clean
+  local state=$h/.local/state/omaneu/depth
   must on depth
   up shell/Ui/Button.qml 's/^button 18$/button 18 new/'
   pull
+  is_on
   has shell/Ui/Button.qml "button 18 new"
+  [[ ! -e $h/notified && ! -e $state.fit ]] || fail "notified, or the work folder is left"
+  cmp -s "$state/payload/shipped" "$work/look/depth/payload/patch" || fail "the shipped patch is not kept"
+  cmp -s "$state/payload/patch" "$state/payload/shipped" && fail "the applied patch is not a refit"
+  must on depth
+  says "already on"
+  # a second update: refitted again, from the shipped patch
+  up shell/Ui/Button.qml 's/^button 22$/button 22 new/'
+  pull
+  is_on
+  has shell/Ui/Button.qml "button 22 new"
+  # and back to the shipped one when upstream undoes its edits
+  up shell/Ui/Button.qml 's/^button \(18\|22\) new$/button \1/'
+  pull
+  is_on
+  cmp -s "$state/payload/patch" "$work/look/depth/payload/patch" || fail "the shipped patch is not applied again"
+  up shell/Ui/Button.qml 's/^button 18$/button 18 new/'
+  pull
+  is_clean_off
+}
+case_refit_own_edits() {
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  must on depth
+  up shell/Ui/Button.qml 's/^button 18$/button 18 new/'
+  pull
+  is_on
+  has shell/Ui/Button.qml "button 2 mine"
+  has shell/Ui/Button.qml "button 18 new"
+  is_clean_off $'1\t1\tshell/Ui/Button.qml'
+  has shell/Ui/Button.qml "button 2 mine"
+}
+case_on_newer_head() { # 'on' after the update, in a blobless clone that never had the base's Button.qml
+  local before
+  git -C "$h/upstream" config uploadpack.allowFilter true
+  up shell/Ui/Button.qml 's/^button 18$/button 18 new/'
+  rm -rf "${co:?}"
+  git clone -q --filter=blob:none "file://$h/upstream" "$co"
+  c rev-list --objects --missing=print HEAD~1 | grep -q '^?' || fail "the clone has every blob"
+  before=$(snapshot)
+  must on depth
+  is_on
+  has shell/Ui/Button.qml "button 18 new"
+  must off depth
+  same "$before"
+  # adopted again without a record of it
+  must on depth
+  rm -rf "${h:?}/.local/state/omaneu"
+  must off depth
+  same "$before"
+}
+case_base_missing() { # no base commit to merge from: left off, without asking the network
+  must on depth
+  sed -i "s/.*/$(printf '%040d' 1)/" "$h/.local/state/omaneu/depth/payload/base"
+  up shell/Ui/Button.qml 's/^button 18$/button 18 new/'
+  pull
+  is_left_off
+}
+case_refit_does_not_compile() {
+  must on depth
+  up shell/Ui/Button.qml 's/^button 18$/button 18 new/'
+  up shell/Commons/Style.qml 's/^style 38$/needs-plain/'
+  pull
+  has shell/Commons/Style.qml needs-plain
   is_left_off
   [[ -z $(c status --porcelain) ]] || fail "not clean: $(c status --porcelain)"
+  refused on depth
+  says "does not load"
+}
+case_real_quickshell() { # the probe itself, on real QML: LockView with a removed type, a syntax error, a missing import
+  command -v /usr/bin/quickshell >/dev/null || { echo "skip: no quickshell, the probe itself is not checked"; return; }
+  local up=$h/qml proto=$h/qml-proto fault
+  mkdir -p "$up/shell/plugins/lock" "$up/shell/Ui"
+  for fault in Button ToggleSwitch PanelSlider TextField HeroButton; do
+    printf 'import QtQuick\n\nItem {}\n' >"$up/shell/Ui/$fault.qml"
+  done
+  printf 'import QtQuick\n\nItem {\n  Text {\n    text: "locked"\n  }\n}\n' >"$up/shell/plugins/lock/LockView.qml"
+  git "${identity[@]}" -C "$up" init -q
+  git "${identity[@]}" -C "$up" add -A
+  git "${identity[@]}" -C "$up" commit -qm base
+  git clone -q "$up" "$h/qml-co" && co=$h/qml-co
+  # shellcheck disable=SC2016 # sed expressions
+  for fault in 's/text: "locked"/color: "red"/' 's/Text {/GoneType {/' 's/text: "locked"/text: ((/' '1a import qs.Gone'; do
+    rm -rf "${proto:?}" "${h:?}/qml-look"
+    cp -a "$up" "$proto"
+    sed -i "$fault" "$proto/shell/plugins/lock/LockView.qml"
+    git "${identity[@]}" -C "$proto" commit -qam look
+    make_look "$h/qml-look" "$proto"
+    x env PATH=/usr/bin "$h/qml-look/extras" on depth >"$h/out" 2>&1
+    if [[ $fault == *red* ]]; then
+      grep -q "on in" "$h/out" || fail "a good LockView was refused: $(cat "$h/out")"
+      x env PATH=/usr/bin "$h/qml-look/extras" off depth >"$h/out" 2>&1 || fail "off: $(cat "$h/out")"
+    else
+      says "does not load"
+      [[ -z $(c status --porcelain) ]] || fail "$fault: left on"
+    fi
+  done
 }
 case_update_clash() {
   must on depth
@@ -494,7 +598,7 @@ case_update_clash() {
   pull
   has shell/Ui/Button.qml "button 20 upstream"
   is_left_off
-  [[ -z $(c status --porcelain) ]] || fail "not clean: $(c status --porcelain)"
+  [[ -z $(c status --porcelain) && ! -e $h/.local/state/omaneu/depth.fit ]] || fail "not clean: $(c status --porcelain)"
   refused on depth
   says "does not fit"
   is "depth off (left off"
