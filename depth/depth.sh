@@ -63,12 +63,14 @@ head_has() {
   return "$result"
 }
 
-# committed: depth's changes are in the checkout's own commits and its new files are not, so taking those away would leave
-# Omarchy naming files that are gone
+# committed: the checkout's own commits name a file that depth added (the user committed depth's changes, all or in part), so
+# taking it away would break the shell
 committed() {
-  local file
-  head_has "$pay" || return 1
-  while read -r file; do tracked "$file" || return 0; done < <(new_files "$pay")
+  local file name
+  while read -r file; do
+    name=${file##*/}
+    ! tracked "$file" && g grep -qwF -e "${name%.qml}" HEAD -- shell ':(exclude)*.md' && return 0
+  done < <(new_files "$pay")
   return 1
 }
 

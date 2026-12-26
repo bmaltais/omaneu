@@ -359,6 +359,14 @@ case_committed() { # 'git commit -a' with depth on: off must not take away files
   c merge -q --no-ff -m merge "$(c commit-tree "$base^{tree}" -p "$base" -m side)" >"$h/out" 2>&1 || fail "merge: $(cat "$h/out")"
   [[ -f $co/shell/Ui/DepthSurface.qml ]] || fail "the hook removed a file the commit names"
   c reset -q --hard HEAD~1
+  # one of depth's lines edited and committed too: HEAD no longer holds the whole patch, but still names the new files
+  sed -i 's/^button 20 depth$/button 20 mine/' "$co/shell/Ui/Button.qml"
+  c commit -qam edited
+  before=$(snapshot)
+  refused off depth
+  says "commit"
+  same "$before"
+  c reset -q --hard HEAD~1
   c revert --no-edit HEAD >/dev/null || fail "revert"
   must off depth
   is "depth off"
