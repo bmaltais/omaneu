@@ -69,15 +69,29 @@ first).
 
 **When an update clashes**
 
-- The update no longer fits the patch: the pull goes through, depth is left off (the shell is Omarchy's again), and you get one
-  notification. `extras status` says `depth off (left off: ...)`. A newer version of this look may fit again: turn it on.
+- The patch no longer applies as it is (the update edited lines near depth's): git merges depth's change, made on the
+  payload's base commit, with the new code, always starting from the patch as shipped. If the merge is clean and everything
+  still loads, that refitted patch is applied and depth stays on; `off` takes it out as usual. `on` does the same on a newer
+  Omarchy than the look was made for. In a blobless clone `on` may fetch the base's files from the network; the hook never
+  does.
+- Otherwise (a real conflict, a renamed file, a base commit the checkout does not have, no `quickshell`, or an error in the
+  result): the pull goes through, depth is left off (the shell is Omarchy's again), and you get one notification.
+  `extras status` says `depth off (left off: ...)`. A newer version of this look may fit again: turn it on.
 - Your own edits clash with the update: they are not merged, they are kept in `git stash list` of the checkout, and you are told.
 - No conflict markers are written in any of these cases.
 
-After `on` and after each update the shell's main controls are loaded in a second, invisible Quickshell (no display, no
-Hyprland, no session bus). If they load without depth and not with it, depth is left off. This is skipped without `quickshell`,
-and it only finds errors that stop those controls loading: an update can still spoil the look or break another panel.
-`./extras off depth` and `omarchy-restart-shell` undo it.
+**The load check.** A refitted patch is code nobody has read, the lock screen and the password prompt included. After `on` and
+after each update a second, invisible Quickshell (no display, no Hyprland, no message bus) creates the shell's main controls
+and compiles every QML file depth changes or adds, without creating any plugin. An error the same tree does not have without
+depth leaves depth off. It is skipped without `quickshell`. What it does not see:
+
+- errors that only show when code runs (a binding or function naming something that no longer exists, layout);
+- in files that open a window (`PanelWindow`: the bar, menu, dock, notifications, OSD, password prompt and other popups, and
+  what uses them), a wrong or removed **property**: compiling stops at the window there. Syntax errors, missing imports and
+  unknown types are still found in them. The lock screen's view is compiled in full;
+- files depth does not touch that use what it changes.
+
+So an update can still spoil the look or break a panel. `./extras off depth` and `omarchy-restart-shell` undo it.
 
 **What it does not cover**
 
@@ -121,5 +135,6 @@ fill does not read as text, so Omarchy's `accent` is the text variant, and **tex
 `scripts/check` (no compositor, nothing outside a scratch folder): Lua syntax and a unit test of the window values against a mock of
 Hyprland, the contrast of every palette pair, the terminal files Omarchy renders from the palettes, the manifest, install,
 reinstall, refuse-a-foreign-folder and uninstall in a scratch HOME with a stub `omarchy`, and the depth extra on scratch git
-checkouts, updates and killed runs included (`tests/depth_test.sh`, with a stand-in for `quickshell`). What it cannot check is
+checkouts, updates and killed runs included (`tests/depth_test.sh`, with a stand-in for `quickshell`, and one case with the
+real one when it is installed). What it cannot check is
 how Hyprland and the shell draw it: that needs a session.
