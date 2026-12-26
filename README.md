@@ -43,15 +43,29 @@ checkout (`OMARCHY_PATH`, as after `omarchy dev link`). On the packaged `/usr/sh
 
 - Patches tracked files under `shell/` and adds a few files there (listed in `.git/info/exclude` while on). The payload is in
   `depth/payload`.
-- Sets `pull.rebase=false` and `merge.autoStash=true` in that checkout's `.git/config`, so `omarchy update`
-  (`git pull --ff-only`) still works with changed files.
+- Sets these in that checkout's `.git/config`:
+  - `pull.rebase=false`, the same for every `branch.*.rebase` there, and `merge.autoStash=true`, so `omarchy update`
+    (`git pull --ff-only`) still works with changed files;
+  - `pull.ff=only`, so a plain `git pull` of a diverged branch refuses instead of merging (`git pull --rebase` still rebases).
 - Installs a `.git/hooks/post-merge`. It never overwrites a hook of yours, and refuses when `core.hooksPath` is set.
 - Keeps a copy of the patch and of the hook's script in `~/.local/state/omaneu/depth`, so moving this repo or updating omalook
   cannot break an update.
 
-`off` takes out exactly these changes and keeps your own edits; the config values go back to what they were. If you edited the
-same lines, or one of the added files, it says so and changes nothing. Config and hooks belong to the repository, so they also
-apply to its other worktrees (the hook does nothing there).
+Config and hooks belong to the repository, so they also apply to its linked worktrees. The hook does nothing there, but
+`merge.autoStash` does: a pull that clashes with uncommitted changes in a linked worktree may now leave conflict markers there.
+
+`off` takes out exactly these changes and keeps your own edits; the config values go back to what they were. It changes nothing
+and says why if you edited the same lines or one of the added files, or committed depth's changes (`git revert` that commit
+first).
+
+**It puts itself back in order**
+
+- `on` and `off` work in a checkout that has depth's changes but no record of them (deleted state folder, moved checkout,
+  `git stash` + `off` + `git stash pop`): `on` completes it, `off` removes it. If the old config values are lost, it says so.
+- A run that was killed half way is undone first, from copies it made of the files. Whatever was in them just before that goes
+  into `git stash list` too.
+- A `git pull` that was killed can leave your edits in an autostash, and every later pull then fails with `cannot lock ref`.
+  Run `./extras on depth` or `./extras off depth`: the edits move to `git stash list`.
 
 **When an update clashes**
 
@@ -60,11 +74,19 @@ apply to its other worktrees (the hook does nothing there).
 - Your own edits clash with the update: they are not merged, they are kept in `git stash list` of the checkout, and you are told.
 - No conflict markers are written in any of these cases.
 
-All of this rests on the hook: if you later set `core.hooksPath` (also globally), git no longer runs it and a clashing update
-can leave conflict markers, so turn depth off first.
+After `on` and after each update the shell's main controls are loaded in a second, invisible Quickshell (no display, no
+Hyprland, no session bus). If they load without depth and not with it, depth is left off. This is skipped without `quickshell`,
+and it only finds errors that stop those controls loading: an update can still spoil the look or break another panel.
+`./extras off depth` and `omarchy-restart-shell` undo it.
 
-It checks that the patch applies, not that the result runs: an update that changes something the new code uses, in a file the
-patch does not touch, can still break the shell's look or loading. `./extras off depth` and `omarchy-restart-shell` undo it.
+**What it does not cover**
+
+- Your edits to a file depth **added** are lost if Omarchy starts shipping a file of that name.
+- A `git merge` or `git pull --rebase` you run yourself: turn depth off first.
+- `git reset --hard` (or `git checkout -- shell`) takes depth's changes out: `status` says off, and the next update puts them
+  back. Use `off` to keep it off.
+- All of it rests on the hook: if you later set `core.hooksPath` (also globally), git no longer runs it and a clashing update
+  can leave conflict markers, so turn depth off first.
 
 `scripts/refresh-patch SOURCE-WORKTREE BASE` rewrites the payload from a worktree of the Omarchy shell.
 
@@ -99,5 +121,5 @@ fill does not read as text, so Omarchy's `accent` is the text variant, and **tex
 `scripts/check` (no compositor, nothing outside a scratch folder): Lua syntax and a unit test of the window values against a mock of
 Hyprland, the contrast of every palette pair, the terminal files Omarchy renders from the palettes, the manifest, install,
 reinstall, refuse-a-foreign-folder and uninstall in a scratch HOME with a stub `omarchy`, and the depth extra on scratch git
-checkouts, updates included (`tests/depth_test.sh`). What it cannot check is how Hyprland and the shell draw it: that needs a
-session.
+checkouts, updates and killed runs included (`tests/depth_test.sh`, with a stand-in for `quickshell`). What it cannot check is
+how Hyprland and the shell draw it: that needs a session.
