@@ -9,6 +9,9 @@
 # (omarchy update) then needs pull.rebase=false and merge.autoStash=true in that checkout. A plain autostash leaves conflict
 # markers when an update clashes, so the hook takes our patch out of the autostash, applies what is the user's only when it
 # merges cleanly, and puts the patch back only when it fits. Everything it needs is in the state folder.
+#
+# Every write to the checkout's files is preceded by copies of them in state/before and a marker, state/applying. A run that
+# finds the marker (an interrupted one: git apply deletes and rewrites files one by one) puts the files back first.
 set -u
 
 if [[ ${1:-} == post-merge ]]; then
@@ -23,6 +26,8 @@ co=
 
 # Never inherit a repository from a caller (git sets these for hooks).
 while read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars 2>/dev/null)
+# a committer for what goes to the stash list, whatever the checkout has
+export GIT_AUTHOR_NAME=omaneu GIT_AUTHOR_EMAIL=omaneu@localhost GIT_COMMITTER_NAME=omaneu GIT_COMMITTER_EMAIL=omaneu@localhost
 
 say() { echo "depth: $*"; }
 warn() { echo "depth: $*" >&2; }
@@ -65,6 +70,115 @@ patch_state() {
   elif g apply --check "$1/patch" 2>/dev/null; then echo absent
   else echo mixed; fi
 }
+
+# ---------------------------------------------------------------- writes that can be interrupted
+# stash_work MSG: what the work tree holds goes into git's stash list too, and stays as it is
+stash_work() {
+  local commit
+  commit=$(g stash create) && [[ -n $commit ]] && g stash store -m "$1" "$commit"
+}
+
+# begin_write FILE...: copy the checkout's FILEs aside and set the marker, before something writes them
+begin_write() {
+  local file
+  rm -rf "${state:?}/applying" "${state:?}/before" && mkdir -p "$state/before" || return 1
+  for file; do
+    [[ -e $co/$file || -L $co/$file ]] || continue
+    mkdir -p "$(dirname "$state/before/$file")" && cp -a "$co/$file" "$state/before/$file" || return 1
+  done
+  { g rev-parse HEAD && printf '%s\n' "$@"; } >"$state/applying.new" && mv "$state/applying.new" "$state/applying"
+}
+end_write() { rm -f "${state:?}/applying" && rm -rf "${state:?}/before"; }
+
+prune_dirs() { # prune_dirs FILE: the folders under shell/ that removing FILE left empty
+  local dir
+  dir=$(dirname "$1")
+  while [[ $dir != . && $dir != shell ]] && rmdir "${co:?}/${dir:?}" 2>/dev/null; do dir=$(dirname "$dir"); done
+  return 0
+}
+
+# copy_back FILE...: the FILEs as begin_write found them; one that was not there goes
+copy_back() {
+  local file result=0
+  for file; do
+    if [[ -e $state/before/$file || -L $state/before/$file ]]; then
+      cmp -s "$state/before/$file" "$co/$file" ||
+        { mkdir -p "$(dirname "$co/$file")" && cp -a --remove-destination "$state/before/$file" "$co/$file"; } || result=1
+    else
+      rm -f "${co:?}/${file:?}" && prune_dirs "$file" || result=1
+    fi
+  done
+  return "$result"
+}
+
+# tree_with_copies TREE FILE...: TREE with the tracked FILEs as begin_write found them
+tree_with_copies() {
+  local index file mode blob result=0
+  index=$(mktemp -u)
+  gi read-tree "$1" || result=1
+  shift
+  for file; do
+    g cat-file -e "$base:$file" 2>/dev/null || continue
+    if [[ -e $state/before/$file ]]; then
+      mode=$(gi ls-files -s -- "$file" | cut -d' ' -f1)
+      blob=$(g hash-object -w --path="$file" "$state/before/$file") &&
+        gi update-index --add --cacheinfo "${mode:-100644},$blob,$file" || result=1
+    else
+      gi update-index --force-remove -- "$file" || result=1
+    fi
+  done
+  ((result)) || gi write-tree || result=1
+  rm -f "${index:?}"
+  return "$result"
+}
+
+# recover: undo a write that never finished. When HEAD has moved since (an update), the work tree is the update's: the
+# copies then go into the running pull's autostash, or else into the stash list.
+recover() {
+  local base file tree autostash
+  local -a files
+  [[ -f $state/applying ]] || return 0
+  { read -r base && mapfile -t files; } <"$state/applying" || return 1
+  if [[ $(g rev-parse HEAD) == "$base" ]]; then
+    stash_work "omaneu: the files as found after an interrupted depth run" || true # in case somebody edited them since
+    copy_back "${files[@]}" || { warn "could not put the files back after an interrupted run; see $state/before."; return 1; }
+    warn "an earlier run was interrupted; the files of $co are back as they were before it."
+  else
+    if autostash=$(g rev-parse -q --verify MERGE_AUTOSTASH) && [[ $(g rev-parse "$autostash^1") == "$base" ]]; then
+      tree=$(tree_with_copies "$autostash^{tree}" "${files[@]}") &&
+        g update-ref MERGE_AUTOSTASH "$(g commit-tree "$tree" -p "$base" -p "$autostash^2" -m autostash)" || return 1
+    else
+      tree=$(tree_with_copies "$base" "${files[@]}") || return 1
+      if [[ $tree != "$(g rev-parse "$base^{tree}")" ]]; then
+        g stash store -m "omaneu: the files from before an interrupted depth run" "$(g commit-tree "$tree" -p "$base" \
+          -p "$(g commit-tree "$base^{tree}" -p "$base" -m index)" -m "interrupted run")" || return 1
+        warn "an earlier run was interrupted and the checkout has moved on since; the files it had are in 'git -C $co stash list'."
+      fi
+      for file in "${files[@]}"; do # what the new commits left alone still gets its copy back
+        ! g diff --quiet "$base" HEAD -- "$file" || copy_back "$file" || return 1
+      done
+    fi
+    for file in "${files[@]}"; do # the new files of ours, perhaps half written, are not the update's
+      tracked "$file" || copy_back "$file" || return 1
+    done
+  fi
+  end_write
+}
+
+# write_payload CMD...: run CMD, which writes depth's files; interrupted or failed, they go back as they were
+write_payload() {
+  local -a files
+  mapfile -t files < <({ patch_files "$pay"; new_files "$pay"; } | LC_ALL=C sort -u)
+  begin_write "${files[@]}" || return 1
+  if "$@"; then
+    end_write
+    return
+  fi
+  copy_back "${files[@]}" && end_write
+  return 1
+}
+patch_in() { new_files_copy && g apply --whitespace=nowarn "$pay/patch"; }
+patch_out() { g apply -R --whitespace=nowarn "$pay/patch"; }
 
 # ---------------------------------------------------------------- git config
 # One line per key in $state/config: key, our value, whether it was set before (0|1), the value it had.
@@ -188,12 +302,11 @@ new_files_modified() {
   done < <(new_files "$pay")
 }
 new_files_remove() { # only untracked ones that are still as we wrote them
-  local file dir
+  local file
   while read -r file; do
     if tracked "$file" || ! cmp -s "$pay/files/$file" "$co/$file"; then continue; fi
     rm -f "${co:?}/${file:?}"
-    dir=$(dirname "$file")
-    while [[ $dir != . && $dir != shell ]] && rmdir "${co:?}/${dir:?}" 2>/dev/null; do dir=$(dirname "$dir"); done
+    prune_dirs "$file"
   done < <(new_files "$pay")
 }
 
@@ -221,6 +334,7 @@ turn_off() {
     forget
     return 0
   fi
+  recover || return 1
   patch_is=$(patch_state "$pay")
   if [[ $patch_is == mixed ]]; then
     local -a files
@@ -234,7 +348,7 @@ turn_off() {
     warn "cannot take depth out cleanly: you changed $modified (added by depth). Move it away, then run this again. Nothing was changed."
     return 1
   fi
-  if [[ $patch_is == applied ]] && ! g apply -R --whitespace=nowarn "$pay/patch"; then
+  if [[ $patch_is == applied ]] && ! write_payload patch_out; then
     warn "could not take the patch out of $co. Nothing was changed."
     return 1
   fi
@@ -262,8 +376,7 @@ install_copy() { # install_copy DIR: the payload and this script
 }
 
 apply_all() { # every change to the checkout; turn_off undoes any part of it
-  echo "$co" >"$state/checkout" && config_set && hook_install && exclude_add && new_files_copy &&
-    g apply --whitespace=nowarn "$pay/patch"
+  echo "$co" >"$state/checkout" && config_set && hook_install && exclude_add && write_payload patch_in
 }
 
 turn_on() {
@@ -276,6 +389,7 @@ turn_on() {
   fi
   if [[ -f $state/checkout && $(cat "$state/checkout") != "$target" ]]; then turn_off || return 1; fi
   co=$target
+  recover || return 1
   if g rev-parse -q --verify MERGE_HEAD >/dev/null || [[ -n $(g ls-files -u) ]]; then
     warn "$co is in the middle of a merge; finish it first. Nothing was changed."
     return 1
@@ -294,7 +408,7 @@ turn_on() {
         fi
       fi
       if ((keep)); then # already on: put back whatever part of it went missing
-        install_script && config_set && hook_install && exclude_add && new_files_copy || return 1
+        install_script && config_set && hook_install && exclude_add && write_payload new_files_copy || return 1
         say "already on in $co."
         return 0
       fi
@@ -346,6 +460,20 @@ park() {
     note "Your own edits clash with the update. They are saved, not applied: see 'git -C $co stash list'."
 }
 
+# apply_merged HEAD MERGED: the difference between the two trees, into the work tree
+apply_merged() {
+  local -a files
+  [[ $1 == "$2" ]] && return 0
+  mapfile -d '' -t files < <(g diff-tree -r -z --no-renames --name-only "$1" "$2")
+  begin_write "${files[@]}" || return 1
+  if g diff-tree -r -p --binary --full-index --no-renames "$1" "$2" | g apply --whitespace=nowarn; then
+    end_write
+    return
+  fi
+  copy_back "${files[@]}" && end_write
+  return 1
+}
+
 # restore_edits: the autostash minus our patch, merged onto the new HEAD. The work tree is clean HEAD at this point.
 restore_edits() {
   local index mine merged head
@@ -357,7 +485,7 @@ restore_edits() {
   head=$(g rev-parse "HEAD^{tree}")
   if [[ $mine != "$(g rev-parse "$stash^1^{tree}")" ]]; then
     if merged=$(g merge-tree --write-tree --merge-base="$stash^1^{tree}" "$head" "$mine" 2>/dev/null) &&
-      { [[ $merged == "$head" ]] || g diff-tree -r -p --binary --full-index --no-renames "$head" "$merged" | g apply --whitespace=nowarn; }; then
+      apply_merged "$head" "$merged"; then
       kept=1
       # files the user had added are added again
       g diff-tree -r -z --no-renames --name-only --diff-filter=A "$head" "$merged" | (cd "$co" && xargs -0r git add --)
@@ -370,7 +498,7 @@ restore_edits() {
 }
 
 leave_off() {
-  [[ $(patch_state "$pay") != applied ]] || g apply -R --whitespace=nowarn "$pay/patch"
+  [[ $(patch_state "$pay") != applied ]] || write_payload patch_out
   unhook
   rm -rf "${pay:?}" "${state:?}/config" "${state:?}/checkout" "${state:?}/depth.sh"
   : >"$state/left-off"
@@ -383,8 +511,7 @@ post_merge() {
   co=$(cat "$state/checkout")
   top=$(git rev-parse --show-toplevel 2>/dev/null) && [[ $(realpath -- "$top") == "$co" ]] || return 0 # another worktree
   lock || true
-  # a committer for park, whatever the checkout has
-  export GIT_AUTHOR_NAME=omaneu GIT_AUTHOR_EMAIL=omaneu@localhost GIT_COMMITTER_NAME=omaneu GIT_COMMITTER_EMAIL=omaneu@localhost
+  recover || true
   if stash=$(g rev-parse -q --verify MERGE_AUTOSTASH); then
     restore_edits
   else # git left the changed files of the work tree as they were, the user's version of our lines with them
@@ -395,7 +522,7 @@ post_merge() {
   if ((collision)); then leave_off
   elif [[ $(patch_state "$pay") == applied ]]; then :
   elif g apply --check "$pay/patch" 2>/dev/null; then
-    if ! { new_files_copy && g apply --whitespace=nowarn "$pay/patch"; }; then leave_off; fi
+    write_payload patch_in || leave_off
   elif ((separable == 0 && kept)) && [[ $(patch_state "$pay") == mixed ]]; then : # the user's version of our lines is in
   else leave_off # never while our lines are still there: the new files would go from under them
   fi

@@ -16,6 +16,24 @@ echo "$*" >>"$HOME/notified"
 STUB
 chmod +x "$work/bin/notify-send"
 
+# A git that dies the way a killed `git apply` leaves things: some files gone, some half written. Every bash script started
+# with BASH_ENV=this gets it (a stub on PATH would not reach a hook: git puts its own folder first). With KILL_GROUP the
+# whole process group dies, as when the terminal of an update is killed.
+cat >"$work/kill.sh" <<'STUB'
+git() {
+  if [[ " $* " == *" apply "* && " $* " != *--check* && " $* " != *--cached* && " $* " != *--numstat* ]]; then
+    rm -f "$2/shell/Ui/Button.qml"
+    if [[ " $* " == *payload/patch* ]]; then
+      printf 'half' >"$2/shell/Commons/Style.qml"
+      mkdir -p "$2/shell/Ui" && printf 'half' >"$2/shell/Ui/DepthSurface.qml"
+    fi
+    if [[ -n ${KILL_GROUP:-} ]]; then kill -9 0; else kill -9 $$; fi
+    sleep 5
+  fi
+  command git "$@"
+}
+STUB
+
 export GIT_CONFIG_NOSYSTEM=1
 identity=(-c user.name=t -c user.email=t@t -c init.defaultBranch=main -c commit.gpgsign=false -c core.hooksPath=/dev/null)
 while read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars)
@@ -69,6 +87,11 @@ x() { env -i PATH="$work/bin:/usr/bin" HOME="$h" OMARCHY_PATH="$co" LANG=C.UTF-8
 ex() { x "$look/extras" "$@" >"$h/out" 2>&1; }
 must() { ex "$@" || fail "extras $* failed: $(cat "$h/out")"; }
 refused() { ex "$@" && fail "extras $* succeeded, it should refuse"; }
+killed() { # killed ARGS...: extras ARGS, killed with SIGKILL while git apply is writing
+  x env BASH_ENV="$work/kill.sh" "$look/extras" "$@" >"$h/out" 2>&1 && fail "extras $* was not killed: $(cat "$h/out")"
+}
+no_stash() { snapshot | grep -v 'refs/stash$'; }
+same_but_stash() { diff <(echo "$1" | grep -v 'refs/stash$') <(no_stash) >"$h/diff" || fail "checkout differs: $(cat "$h/diff")"; }
 says() { grep -q -- "$1" "$h/out" || fail "output lacks '$1': $(cat "$h/out")"; }
 is() { # is "depth on ours"
   local got
@@ -123,6 +146,56 @@ is_left_off() {
 }
 
 # ---- the cases
+case_killed_apply() { # SIGKILL while git apply writes, during on and during off: nothing is lost, both commands still work
+  local before
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  sed -i 's/^style 35$/style 35 mine/' "$co/shell/Commons/Style.qml"
+  before=$(snapshot)
+  killed on depth
+  must off depth
+  says "interrupted"
+  same_but_stash "$before"
+  killed on depth
+  must on depth
+  is_on
+  has shell/Ui/Button.qml "button 2 mine"
+  has shell/Commons/Style.qml "style 35 mine"
+  killed off depth
+  must on depth
+  is_on
+  has shell/Ui/Button.qml "button 2 mine"
+  has shell/Commons/Style.qml "style 35 mine"
+  killed off depth
+  must off depth
+  same_but_stash "$before"
+  # an edit made between the kill and the next run is kept in the stash list
+  must on depth
+  killed off depth
+  echo "button later" >"$co/shell/Ui/Button.qml"
+  must off depth
+  same_but_stash "$before"
+  c stash list | grep -q interrupted || fail "no stash entry of what was found"
+  [[ $(c show 'stash@{0}:shell/Ui/Button.qml') == "button later" ]] || fail "the edit made after the kill was lost"
+}
+case_killed_then_pull() { # an update arrives before anyone reruns on or off: the hook puts the files back first
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  must on depth
+  killed off depth
+  up shell/Ui/Button.qml 's/^button 38$/button 38 new/'
+  up shell/Commons/Style.qml 's/^style 35$/style 35 new/'
+  pull
+  is_on
+  has shell/Ui/Button.qml "button 2 mine"
+  has shell/Ui/Button.qml "button 38 new"
+  has shell/Commons/Style.qml "style 35 new"
+  [[ $(c diff --numstat -- shell/README.md) == "" ]] || fail "README changed"
+  # HEAD moved without the hook: the copies go to the stash list, the newer tree stays
+  killed off depth
+  c -c core.hooksPath=/dev/null commit -q --allow-empty -m moved
+  must off depth
+  says "stash list"
+  [[ $(c show 'stash@{0}:shell/Ui/Button.qml') == *"button 2 mine"*"button 20 depth"* ]] || fail "the files before the kill were lost"
+}
 case_roundtrip() {
   local before
   before=$(snapshot)
