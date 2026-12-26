@@ -622,28 +622,33 @@ case_refit_does_not_compile() {
   refused on depth
   says "does not load"
 }
-case_real_quickshell() { # the probe itself, on real QML: LockView with a removed type, a syntax error, a missing import
+case_real_quickshell() { # the probe itself, on real QML: LockView with a removed type, a syntax error, a missing import,
+  # and a window (where quickshell stops compiling offscreen) with a property that does not exist
   command -v /usr/bin/quickshell >/dev/null || { echo "skip: no quickshell, the probe itself is not checked"; return; }
   local up=$h/qml proto=$h/qml-proto fault
-  mkdir -p "$up/shell/plugins/lock" "$up/shell/Ui"
+  mkdir -p "$up/shell/plugins/lock" "$up/shell/plugins/polkit" "$up/shell/Ui"
   for fault in Button ToggleSwitch PanelSlider TextField HeroButton; do
     printf 'import QtQuick\n\nItem {}\n' >"$up/shell/Ui/$fault.qml"
   done
   printf 'import QtQuick\n\nItem {\n  Text {\n    text: "locked"\n  }\n}\n' >"$up/shell/plugins/lock/LockView.qml"
+  printf 'import QtQuick\nimport Quickshell\n\nPanelWindow {\n  Text {\n    text: "password"\n  }\n}\n' >"$up/shell/plugins/polkit/PolkitAgent.qml"
   git "${identity[@]}" -C "$up" init -q
   git "${identity[@]}" -C "$up" add -A
   git "${identity[@]}" -C "$up" commit -qm base
   git clone -q "$up" "$h/qml-co" && co=$h/qml-co
   # shellcheck disable=SC2016 # sed expressions
-  for fault in 's/text: "locked"/color: "red"/' 's/Text {/GoneType {/' 's/text: "locked"/text: ((/' '1a import qs.Gone'; do
+  for fault in 's/text: "locked"/color: "red"/' 's/Text {/GoneType {/' 's/text: "locked"/text: ((/' '1a import qs.Gone' \
+    's/text: "password"/color: "red"/' 's/text: "password"/gone: 1/'; do
+    [[ $fault != *gone:* || -x /usr/lib/qt6/bin/qmllint ]] || { echo "skip: no qmllint, properties in windows are not checked"; continue; }
     rm -rf "${proto:?}" "${h:?}/qml-look"
     cp -a "$up" "$proto"
-    sed -i "$fault" "$proto/shell/plugins/lock/LockView.qml"
+    if [[ $fault == *password* ]]; then sed -i "$fault" "$proto/shell/plugins/polkit/PolkitAgent.qml"
+    else sed -i "$fault" "$proto/shell/plugins/lock/LockView.qml"; fi
     git "${identity[@]}" -C "$proto" commit -qam look
     make_look "$h/qml-look" "$proto"
     x env PATH=/usr/bin "$h/qml-look/extras" on depth >"$h/out" 2>&1
     if [[ $fault == *red* ]]; then
-      grep -q "on in" "$h/out" || fail "a good LockView was refused: $(cat "$h/out")"
+      grep -q "on in" "$h/out" || fail "$fault: good QML was refused: $(cat "$h/out")"
       x env PATH=/usr/bin "$h/qml-look/extras" off depth >"$h/out" 2>&1 || fail "off: $(cat "$h/out")"
     else
       says "does not load"

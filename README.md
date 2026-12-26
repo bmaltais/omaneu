@@ -82,13 +82,11 @@ first).
 
 **The load check.** A refitted patch is code nobody has read, the lock screen and the password prompt included. After `on` and
 after each update a second, invisible Quickshell (no display, no Hyprland, no message bus) creates the shell's main controls
-and compiles every QML file depth changes or adds, without creating any plugin. An error the same tree does not have without
+and compiles every QML file depth changes or adds, without creating any plugin, and `qmllint` looks in them for properties
+that do not exist (without it, one in a file that opens a window is not seen). An error the same tree does not have without
 depth leaves depth off. It is skipped without `quickshell`. What it does not see:
 
 - errors that only show when code runs (a binding or function naming something that no longer exists, layout);
-- in files that open a window (`PanelWindow`: the bar, menu, dock, notifications, OSD, password prompt and other popups, and
-  what uses them), a wrong or removed **property**: compiling stops at the window there. Syntax errors, missing imports and
-  unknown types are still found in them. The lock screen's view is compiled in full;
 - files depth does not touch that use what it changes.
 
 So an update can still spoil the look or break a panel. `./extras off depth` and `omarchy-restart-shell` undo it.

@@ -370,6 +370,19 @@ forget() { # drop the state folder; the folder above holds the install's own sta
 }
 
 # ---------------------------------------------------------------- does the shell still load
+# lint DIR FILE...: properties set that do not exist. Offscreen, quickshell stops compiling at a PanelWindow (the password
+# prompt, the bar, the menus); qmllint does not. Says nothing without qmllint.
+lint() {
+  local dir=$1 file lint=/usr/lib/qt6/bin/qmllint
+  local -a there=()
+  shift
+  [[ -x $lint ]] || return 0
+  for file; do [[ $file != *.qml || ! -f $dir/$file ]] || there+=("$file"); done
+  mkdir -p "$dir/import" && ln -sfn "$dir/shell" "$dir/import/qs"
+  (cd "$dir" && timeout -k 2 30 "$lint" --missing-property warning -I import -I /usr/lib/qt6/qml "${there[@]}" 2>&1 9<&-) |
+    sed -n 's/\x1b\[[0-9;]*m//g; s/^Warning: \(.*\.qml\):[0-9:]* \(Could not find property.*\)/\1 \2/p'
+}
+
 # probe DIR FILE...: in a quickshell of our own with no display, Hyprland or message bus, create the main shared controls of
 # DIR/shell and compile (never create: plugins, the lock and the password prompt stay inert) each QML FILE that is there.
 # What fails goes to DIR/errors, without line numbers. Fails when quickshell does not get through it.
@@ -403,7 +416,8 @@ PROBE
   while ! grep -q 'Configuration Loaded' "$dir/log" && kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
   kill "$pid" 2>/dev/null # timeout passes it on to its quickshell
   wait "$pid" 2>/dev/null
-  sed -n 's/\x1b\[[0-9;]*m//g; s/\.qml:[0-9:]*/.qml/g; s/.*probe-error //p' "$dir/log" | LC_ALL=C sort >"$dir/errors"
+  { sed -n 's/\x1b\[[0-9;]*m//g; s/\.qml:[0-9:]*/.qml/g; s/.*probe-error //p' "$dir/log"; lint "$dir" "$@"; } |
+    LC_ALL=C sort >"$dir/errors"
   grep -q 'Configuration Loaded' "$dir/log"
 }
 
@@ -412,9 +426,10 @@ PROBE
 breaks_shell() {
   local dir file result=1 loaded=0 refit=0
   local -a files
-  command -v quickshell >/dev/null && dir=$(mktemp -d) || return 1
-  mapfile -t files < <(patch_files "$pay"; new_files "$pay")
+  command -v quickshell >/dev/null || return 1
   cmp -s "$pay/patch" "$(shipped "$pay")" || refit=1
+  dir=$(mktemp -d) || return $((!refit))
+  mapfile -t files < <(patch_files "$pay"; new_files "$pay")
   if cp -a "$co/shell" "$dir/shell"; then
     probe "$dir" "${files[@]}" && loaded=1
     if ((!loaded)) || [[ -s $dir/errors ]]; then
@@ -427,6 +442,8 @@ breaks_shell() {
         result=0
       fi
     fi
+  elif ((refit)); then
+    result=0
   fi
   rm -rf "${dir:?}"
   return "$result"
@@ -631,7 +648,13 @@ off_command() {
   co=
   [[ ! -f $state/checkout ]] || co=$(cat "$state/checkout")
   is_checkout "$co" || co=$(realpath -m -- "${OMARCHY_PATH:-/usr/share/omarchy}")
-  if is_checkout "$co"; then tidy && fit "$own" "$state.fit" && adopt "$state.fit" || return 1; fi
+  if is_checkout "$co"; then
+    tidy || return 1
+    # with a usable record there is nothing to find, and a full disk must not keep depth on
+    if [[ ! -f $pay/patch || ! -f $state/checkout || $(cat "$state/checkout") != "$co" ]]; then
+      fit "$own" "$state.fit" && adopt "$state.fit" || return 1
+    fi
+  fi
   if [[ ! -f $state/checkout && ! -f $state/left-off ]]; then say "already off."; return 0; fi
   turn_off && say "off. Run 'omarchy-restart-shell' to see it."
 }
