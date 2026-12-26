@@ -235,7 +235,7 @@ case_killed_then_recloned() { # copies of a checkout that is gone must not wedge
   git clone -q "$h/upstream" "$co"
   sed -i "1s/.*/$(printf '%040d' 1)/" "$h/.local/state/omaneu/depth/applying" # a commit the new clone does not have
   must off depth
-  says "another checkout"
+  says "could not be undone here"
   grep -q "button 2 mine" "$h"/.local/state/omaneu/depth-kept.*/before/shell/Ui/Button.qml || fail "the files were not kept"
   must on depth
   is_on
@@ -244,6 +244,16 @@ case_killed_then_recloned() { # copies of a checkout that is gone must not wedge
   rm -rf "${co:?}" "${h:?}"/.local/state/omaneu/depth-kept.*
   must off depth
   grep -q "button 20 depth" "$h"/.local/state/omaneu/depth-kept.*/before/shell/Ui/Button.qml || fail "forgetting lost the files"
+}
+case_recover_fails() { # the hook cannot undo a killed run: its copies must survive the hook's own write
+  local state=$h/.local/state/omaneu/depth
+  must on depth
+  killed off depth
+  c checkout -q HEAD -- shell
+  chmod 000 "$state/before/shell/Ui/Button.qml"
+  up other.txt 's/^other 3$/other 3 new/'
+  pull
+  [[ -e $(echo "$h"/.local/state/omaneu/depth-kept.*/before/shell/Ui/Button.qml) ]] || fail "the copies are gone"
 }
 case_killed_hook() { # the update itself is killed while the hook applies the patch again
   sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"

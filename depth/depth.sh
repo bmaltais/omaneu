@@ -101,7 +101,8 @@ stash_work() {
 # begin_write FILE...: copy the checkout's FILEs aside and set the marker, before something writes them
 begin_write() {
   local file
-  rm -rf "${state:?}/applying" "${state:?}/before" && mkdir -p "$state/before" || return 1
+  [[ ! -f $state/applying ]] || keep_copies || return 1 # of a run that could not be undone
+  rm -rf "${state:?}/before" && mkdir -p "$state/before" || return 1
   for file; do
     [[ -e $co/$file || -L $co/$file ]] || continue
     mkdir -p "$(dirname "$state/before/$file")" && cp -a "$co/$file" "$state/before/$file" || return 1
@@ -156,7 +157,7 @@ tree_with_copies() {
 keep_copies() {
   local kept
   kept=$(mktemp -d "${state%/*}/depth-kept.XXXXXX") && mv "$state/before" "$state/applying" "$kept/" &&
-    warn "an earlier run was interrupted in another checkout; the files it had are in $kept."
+    warn "an earlier run was interrupted and could not be undone here; the files it had are in $kept."
 }
 
 # recover: undo a write that never finished. When HEAD has moved since (an update), the work tree is the update's: the
