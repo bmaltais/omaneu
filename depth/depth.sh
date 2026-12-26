@@ -147,10 +147,15 @@ tree_with_copies() {
 # recover: undo a write that never finished. When HEAD has moved since (an update), the work tree is the update's: the
 # copies then go into the running pull's autostash, or else into the stash list.
 recover() {
-  local base file tree autostash
+  local base file tree autostash kept
   local -a files
   [[ -f $state/applying ]] || return 0
   { read -r base && mapfile -t files; } <"$state/applying" || return 1
+  if ! g cat-file -e "$base^{commit}" 2>/dev/null; then # the copies are of another checkout: set them aside, outside the state
+    kept=$(mktemp -d "${state%/*}/depth-kept.XXXXXX") && mv "$state/before" "$state/applying" "$kept/" &&
+      warn "an earlier run was interrupted in another checkout; the files it had are in $kept."
+    return
+  fi
   if [[ $(g rev-parse HEAD) == "$base" ]]; then
     stash_work "omaneu: the files as found after an interrupted depth run" || true # in case somebody edited them since
     copy_back "${files[@]}" || { warn "could not put the files back after an interrupted run; see $state/before."; return 1; }
@@ -653,7 +658,8 @@ set_aside() {
 leave_off() { # leave_off REASON
   [[ $(patch_state "$pay") != applied ]] || write_payload patch_out
   unhook
-  rm -rf "${pay:?}" "${state:?}/config" "${state:?}/checkout" "${state:?}/depth.sh"
+  rm -f "${state:?}/checkout" # first: without it the rest is never used
+  rm -rf "${pay:?}" "${state:?}/config" "${state:?}/depth.sh"
   : >"$state/left-off"
   note "$1 depth (raised buttons, sunk wells), so it is left off. Run 'omarchy-restart-shell'."
 }

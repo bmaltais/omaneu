@@ -214,6 +214,19 @@ case_killed_then_pull() { # an update arrives before anyone reruns on or off: th
   says "stash list"
   [[ $(c show 'stash@{0}:shell/Ui/Button.qml') == *"button 2 mine"*"button 20 depth"* ]] || fail "the files before the kill were lost"
 }
+case_killed_then_recloned() { # copies of a checkout that is gone must not wedge the next one
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  must on depth
+  killed off depth
+  rm -rf "${co:?}"
+  git clone -q "$h/upstream" "$co"
+  sed -i "1s/.*/$(printf '%040d' 1)/" "$h/.local/state/omaneu/depth/applying" # a commit the new clone does not have
+  must off depth
+  says "another checkout"
+  grep -q "button 2 mine" "$h"/.local/state/omaneu/depth-kept.*/before/shell/Ui/Button.qml || fail "the files were not kept"
+  must on depth
+  is_on
+}
 case_killed_hook() { # the update itself is killed while the hook applies the patch again
   sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
   must on depth
