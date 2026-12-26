@@ -226,6 +226,11 @@ case_killed_then_recloned() { # copies of a checkout that is gone must not wedge
   grep -q "button 2 mine" "$h"/.local/state/omaneu/depth-kept.*/before/shell/Ui/Button.qml || fail "the files were not kept"
   must on depth
   is_on
+  # one that is only gone: forgetting it keeps the copies too
+  killed off depth
+  rm -rf "${co:?}" "${h:?}"/.local/state/omaneu/depth-kept.*
+  must off depth
+  grep -q "button 20 depth" "$h"/.local/state/omaneu/depth-kept.*/before/shell/Ui/Button.qml || fail "forgetting lost the files"
 }
 case_killed_hook() { # the update itself is killed while the hook applies the patch again
   sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"

@@ -8,9 +8,9 @@
 #
 # The patch changes tracked files; new files are copied beside it and listed in .git/info/exclude. `git pull --ff-only`
 # (omarchy update) then needs pull.rebase=false and merge.autoStash=true in that checkout, and pull.ff=only keeps a plain
-# `git pull` of a diverged branch from merging. A plain autostash leaves conflict
-# markers when an update clashes, so the hook takes our patch out of the autostash, applies what is the user's only when it
-# merges cleanly, and puts the patch back only when it fits. Everything it needs is in the state folder.
+# `git pull` of a diverged branch from merging. A plain autostash leaves conflict markers when an update clashes, so the hook
+# takes our patch out of the autostash, applies what is the user's only when it merges cleanly, and puts the patch back only
+# when it fits. Everything it needs is in the state folder.
 #
 # Every write to the checkout's files is preceded by copies of them in state/before and a marker, state/applying. A run that
 # finds the marker (an interrupted one: git apply deletes and rewrites files one by one) puts the files back first.
@@ -144,16 +144,22 @@ tree_with_copies() {
   return "$result"
 }
 
+# keep_copies: the copies of a write that cannot be undone here move beside the state folder
+keep_copies() {
+  local kept
+  kept=$(mktemp -d "${state%/*}/depth-kept.XXXXXX") && mv "$state/before" "$state/applying" "$kept/" &&
+    warn "an earlier run was interrupted in another checkout; the files it had are in $kept."
+}
+
 # recover: undo a write that never finished. When HEAD has moved since (an update), the work tree is the update's: the
 # copies then go into the running pull's autostash, or else into the stash list.
 recover() {
-  local base file tree autostash kept
+  local base file tree autostash
   local -a files
   [[ -f $state/applying ]] || return 0
   { read -r base && mapfile -t files; } <"$state/applying" || return 1
-  if ! g cat-file -e "$base^{commit}" 2>/dev/null; then # the copies are of another checkout: set them aside, outside the state
-    kept=$(mktemp -d "${state%/*}/depth-kept.XXXXXX") && mv "$state/before" "$state/applying" "$kept/" &&
-      warn "an earlier run was interrupted in another checkout; the files it had are in $kept."
+  if ! g cat-file -e "$base^{commit}" 2>/dev/null; then # the copies are of another checkout
+    keep_copies
     return
   fi
   if [[ $(g rev-parse HEAD) == "$base" ]]; then
@@ -342,6 +348,7 @@ unhook() {
 
 forget() { # drop the state folder; the folder above holds the install's own state
   local above=${state%/*}
+  [[ ! -f $state/applying ]] || keep_copies || return 1
   rm -f "${state:?}/checkout" # first: without it the rest is never used
   rm -rf "${state:?}"
   rmdir "${above:?}" 2>/dev/null || true
