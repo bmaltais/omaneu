@@ -407,7 +407,8 @@ case_committed() { # 'git commit -a' with depth on: off must not take away files
 }
 case_upstream_names_ours() { # upstream's own text naming a file of ours is not the user's commit
   must on depth
-  up shell/Commons/Style.qml 's/^style 38$/style 38 like DepthSurface/'
+  echo "// like DepthSurface" >"$h/upstream/shell/Ui/Theirs.qml"
+  up other.txt 's/^other 3$/other 3 new/'
   pull
   is_on
   must off depth
@@ -425,6 +426,14 @@ case_committed_and_pushed() { # depth committed, pushed, then an update pulled w
   [[ $(c diff --numstat) == $'1\t1\tshell/Ui/Button.qml' ]] || fail "more than the user's edit: $(c diff)"
   refused off depth
   says "commit"
+  # and one of depth's lines edited, committed and pushed: HEAD holds only part of the patch, but still uses the new files
+  sed -i 's/^button 20 depth$/button 20 mine/' "$co/shell/Ui/Button.qml"
+  c commit -qam edited
+  git "${identity[@]}" -C "$h/upstream" pull -q "$co" main
+  c fetch -q
+  refused off depth
+  says "commit"
+  [[ -e $co/shell/Ui/DepthSurface.qml ]] || fail "a file the commit uses was taken away"
 }
 case_roundtrip() {
   local before
