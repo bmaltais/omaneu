@@ -1,0 +1,422 @@
+#!/bin/bash
+# The `depth` extra: raised buttons and sunk wells, as a patch on the user's Omarchy git checkout.
+#   depth.sh on PAYLOAD   apply PAYLOAD (patch, files/, base), or replace an older applied one with it
+#   depth.sh off          take exactly our changes out again, keeping the user's own edits
+#   depth.sh status       "depth on ours", "depth off" or "depth off (left off: ...)", as omalook reads it
+#   depth.sh post-merge   what the checkout's post-merge hook runs, from the installed copy of this file
+#
+# The patch changes tracked files; new files are copied beside it and listed in .git/info/exclude. `git pull --ff-only`
+# (omarchy update) then needs pull.rebase=false and merge.autoStash=true in that checkout. A plain autostash leaves conflict
+# markers when an update clashes, so the hook takes our patch out of the autostash, applies what is the user's only when it
+# merges cleanly, and puts the patch back only when it fits. Everything it needs is in the state folder.
+set -u
+
+if [[ ${1:-} == post-merge ]]; then
+  state=$(dirname -- "$(realpath -- "$0")")
+else
+  state=${XDG_STATE_HOME:-$HOME/.local/state}/omaneu/depth
+fi
+self=$(realpath -- "$0")
+pay=$state/payload
+tag='# omaneu-depth'
+co=
+
+# Never inherit a repository from a caller (git sets these for hooks).
+while read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars 2>/dev/null)
+
+say() { echo "depth: $*"; }
+warn() { echo "depth: $*" >&2; }
+g() { git -C "$co" "$@"; }
+# gi ARGS...: git against a throwaway index, so the checkout's own is left alone
+gi() { GIT_INDEX_FILE=$index git -C "$co" "$@"; }
+
+lock() {
+  mkdir -p "${state%/*}" && exec 9<"${state%/*}" && flock -w 60 9 && return 0
+  warn "another depth command is still running."
+  return 1
+}
+
+patch_files() { git apply --numstat "$1/patch" | cut -f3; }
+new_files() { [[ ! -d $1/files ]] || (cd "$1/files" && find . -type f | sed 's|^\./||' | LC_ALL=C sort); }
+tracked() { g ls-files --error-unmatch -- "$1" >/dev/null 2>&1; }
+common_dir() { g rev-parse --path-format=absolute --git-common-dir; }
+
+is_checkout() { # is_checkout DIR: DIR is the top of a git work tree with a shell/ folder
+  local top
+  [[ -d $1/shell ]] && top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [[ $(realpath -- "$top") == "$1" ]]
+}
+
+# head_has DIR: Omarchy's own files already contain the patch of DIR
+head_has() {
+  local index result=1
+  index=$(mktemp -u)
+  gi read-tree HEAD && gi apply -R --cached --check "$1/patch" 2>/dev/null && result=0
+  rm -f "${index:?}"
+  return "$result"
+}
+
+# patch_state DIR: applied, absent, or mixed (some of it is there, changed by someone)
+patch_state() {
+  local -a files
+  mapfile -t files < <(patch_files "$1")
+  if g diff --quiet HEAD -- "${files[@]}" 2>/dev/null; then echo absent
+  elif g apply -R --check "$1/patch" 2>/dev/null; then
+    if head_has "$1"; then echo absent; else echo applied; fi
+  elif g apply --check "$1/patch" 2>/dev/null; then echo absent
+  else echo mixed; fi
+}
+
+# ---------------------------------------------------------------- git config
+# One line per key in $state/config: key, our value, whether it was set before (0|1), the value it had.
+config_keys() {
+  local branch
+  echo "pull.rebase false"
+  echo "merge.autoStash true"
+  # a branch's own rebase setting wins over pull.rebase
+  branch=$(g symbolic-ref -q --short HEAD) && g config --local --get "branch.$branch.rebase" >/dev/null &&
+    echo "branch.$branch.rebase false"
+}
+config_check() {
+  local key _
+  while read -r key _; do
+    (($(g config --local --get-all "$key" | wc -l) < 2)) && continue
+    warn "$key is set more than once in the config of $co; leave one value, then run this again. Nothing was changed."
+    return 1
+  done < <(config_keys)
+}
+config_set() {
+  local key ours had old
+  touch "$state/config" || return 1
+  while read -r key ours; do
+    cut -f1 "$state/config" | grep -qxF "$key" && continue
+    if old=$(g config --local --get "$key"); then had=1; else had=0 old=; fi
+    printf '%s\t%s\t%s\t%s\n' "$key" "$ours" "$had" "$old" >>"$state/config"
+  done < <(config_keys)
+  while IFS=$'\t' read -r key ours _; do g config --local "$key" "$ours" || return 1; done <"$state/config"
+}
+config_restore() { # a value changed since we set it is the user's, and stays
+  local key ours had old
+  [[ -f $state/config ]] || return 0
+  while IFS=$'\t' read -r key ours had old; do
+    [[ $(g config --local --get "$key") == "$ours" ]] || continue
+    if ((had)); then g config --local "$key" "$old"; else g config --local --unset "$key"; fi
+  done <"$state/config"
+}
+
+# ---------------------------------------------------------------- the hook, the exclude lines, the new files
+hook_file() { echo "$(common_dir)/hooks/post-merge"; }
+hook_ours() { [[ -f $(hook_file) ]] && grep -qxF "$tag" "$(hook_file)"; }
+hook_check() {
+  local hook
+  if g config --get core.hooksPath >/dev/null; then
+    warn "core.hooksPath is set for $co, so its hooks are somebody else's; not touching them. Nothing was changed."
+    return 1
+  fi
+  hook=$(hook_file)
+  [[ ! -e $hook && ! -L $hook ]] && return 0
+  hook_ours && return 0
+  warn "$hook exists and is not ours; not overwriting it. Move it away, then run this again. Nothing was changed."
+  return 1
+}
+hook_text() { # without its script (the state folder deleted) it still keeps git from merging the autostash
+  cat <<HOOK
+#!/bin/bash
+$tag
+# The depth extra of omaneu put this here; 'extras off depth' removes it. It never fails a pull.
+script=$(printf '%q' "$state/depth.sh")
+if [[ -x \$script ]]; then
+  "\$script" post-merge || true
+elif [[ \$(pwd -P) == $(printf '%q' "$co") ]] && stash=\$(git rev-parse -q --verify MERGE_AUTOSTASH); then
+  git update-ref --create-reflog -m "your edits from before the update" refs/stash "\$stash" && git update-ref -d MERGE_AUTOSTASH
+  echo "depth: its files are gone, so local changes were not put back: see 'git stash list'." >&2
+fi
+exit 0
+HOOK
+}
+hook_install() {
+  local hook
+  hook=$(hook_file)
+  mkdir -p "${hook%/*}" && hook_text >"$hook.new" && chmod +x "$hook.new" && mv "$hook.new" "$hook"
+}
+hook_remove() {
+  local hook
+  hook_ours || return 0
+  hook=$(hook_file)
+  rm -f "${hook:?}"
+}
+
+exclude_remove() {
+  local file
+  file=$(common_dir)/info/exclude
+  # both marks, or sed would delete to the end of the file
+  [[ -f $file ]] && grep -qxF "$tag begin" "$file" && grep -qxF "$tag end" "$file" || return 0
+  sed -i "/^$tag begin\$/,/^$tag end\$/d" "$file"
+}
+exclude_add() {
+  local file
+  file=$(common_dir)/info/exclude
+  exclude_remove && mkdir -p "${file%/*}" || return 1
+  [[ ! -s $file || -z $(tail -c1 "$file") ]] || echo >>"$file"
+  { echo "$tag begin"; new_files "$pay" | sed 's|^|/|'; echo "$tag end"; } >>"$file"
+}
+
+# new_files_check DIR: DIR's new files can be written without overwriting anyone's file
+new_files_check() {
+  local file
+  while read -r file; do
+    if tracked "$file"; then
+      warn "Omarchy ships its own $file; not overwriting it. Nothing was changed."
+      return 1
+    fi
+    [[ -e $co/$file || -L $co/$file ]] || continue
+    cmp -s "$1/files/$file" "$co/$file" || cmp -s "$pay/files/$file" "$co/$file" && continue
+    warn "$co/$file exists and is not ours; not overwriting it. Nothing was changed."
+    return 1
+  done < <(new_files "$1")
+}
+new_files_copy() { # only the missing ones: one that is there is either the same or the user's edit of ours
+  local file
+  while read -r file; do
+    [[ -e $co/$file ]] && continue
+    mkdir -p "$(dirname "$co/$file")" && cp -p "$pay/files/$file" "$co/$file" || return 1
+  done < <(new_files "$pay")
+}
+new_files_modified() {
+  local file
+  while read -r file; do
+    ! tracked "$file" && [[ -e $co/$file ]] && ! cmp -s "$pay/files/$file" "$co/$file" && echo "$file"
+  done < <(new_files "$pay")
+}
+new_files_remove() { # only untracked ones that are still as we wrote them
+  local file dir
+  while read -r file; do
+    if tracked "$file" || ! cmp -s "$pay/files/$file" "$co/$file"; then continue; fi
+    rm -f "${co:?}/${file:?}"
+    dir=$(dirname "$file")
+    while [[ $dir != . && $dir != shell ]] && rmdir "${co:?}/${dir:?}" 2>/dev/null; do dir=$(dirname "$dir"); done
+  done < <(new_files "$pay")
+}
+
+# Everything but the patch itself: new files, exclude lines, config, hook.
+unhook() {
+  new_files_remove
+  exclude_remove
+  config_restore
+  hook_remove
+}
+
+forget() { # drop the state folder; the folder above holds the install's own state
+  local above=${state%/*}
+  rm -rf "${state:?}"
+  rmdir "${above:?}" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------- off
+turn_off() {
+  local patch_is modified
+  if [[ ! -f $state/checkout ]]; then forget; return 0; fi
+  co=$(cat "$state/checkout")
+  if ! is_checkout "$co"; then
+    warn "$co is no longer a git checkout; forgetting it."
+    forget
+    return 0
+  fi
+  patch_is=$(patch_state "$pay")
+  if [[ $patch_is == mixed ]]; then
+    local -a files
+    mapfile -t files < <(patch_files "$pay")
+    warn "cannot take depth out cleanly: lines it changed were edited since, in: $(g diff --name-only HEAD -- "${files[@]}" | paste -sd ' ')"
+    warn "undo your edits to those lines ('git -C $co diff' shows them), then run this again. Nothing was changed."
+    return 1
+  fi
+  modified=$(new_files_modified | paste -sd ' ')
+  if [[ -n $modified ]]; then
+    warn "cannot take depth out cleanly: you changed $modified (added by depth). Move it away, then run this again. Nothing was changed."
+    return 1
+  fi
+  if [[ $patch_is == applied ]] && ! g apply -R --whitespace=nowarn "$pay/patch"; then
+    warn "could not take the patch out of $co. Nothing was changed."
+    return 1
+  fi
+  unhook
+  forget
+}
+
+# ---------------------------------------------------------------- on
+# new_fits DIR: DIR's patch applies to the checkout once the applied one is taken out
+new_fits() {
+  local index result=1
+  index=$(mktemp -u)
+  gi read-tree HEAD && gi add -u && gi apply -R --cached "$pay/patch" 2>/dev/null &&
+    gi apply --cached --check "$1/patch" 2>/dev/null && result=0
+  rm -f "${index:?}"
+  return "$result"
+}
+
+install_script() { # a copy of this script, where the hook runs it
+  cp "$self" "$state/depth.sh.new" && chmod +x "$state/depth.sh.new" && mv "$state/depth.sh.new" "$state/depth.sh"
+}
+install_copy() { # install_copy DIR: the payload and this script
+  mkdir -p "$state" && rm -rf "${pay:?}.new" && cp -R "$1" "$pay.new" && rm -rf "${pay:?}" && mv "$pay.new" "$pay" &&
+    install_script
+}
+
+apply_all() { # every change to the checkout; turn_off undoes any part of it
+  echo "$co" >"$state/checkout" && config_set && hook_install && exclude_add && new_files_copy &&
+    g apply --whitespace=nowarn "$pay/patch"
+}
+
+turn_on() {
+  local src=$1 target=${OMARCHY_PATH:-/usr/share/omarchy}
+  [[ -f $src/patch ]] || { warn "$src has no patch."; return 1; }
+  target=$(realpath -m -- "$target")
+  if ! is_checkout "$target"; then
+    warn "$target is not a git checkout of Omarchy, so depth is not available here. Nothing was changed."
+    return 1
+  fi
+  if [[ -f $state/checkout && $(cat "$state/checkout") != "$target" ]]; then turn_off || return 1; fi
+  co=$target
+  if g rev-parse -q --verify MERGE_HEAD >/dev/null || [[ -n $(g ls-files -u) ]]; then
+    warn "$co is in the middle of a merge; finish it first. Nothing was changed."
+    return 1
+  fi
+  hook_check && config_check || return 1
+
+  if [[ -f $state/checkout ]]; then
+    local patch_is keep=1
+    patch_is=$(patch_state "$pay")
+    if [[ $patch_is != absent ]]; then
+      if ! diff -rq "$src" "$pay" >/dev/null; then
+        if [[ $patch_is == applied && -z $(new_files_modified) ]] && new_files_check "$src" && new_fits "$src"; then
+          keep=0
+        else
+          say "the newer version does not fit this checkout; keeping the one already applied."
+        fi
+      fi
+      if ((keep)); then # already on: put back whatever part of it went missing
+        install_script && config_set && hook_install && exclude_add && new_files_copy || return 1
+        say "already on in $co."
+        return 0
+      fi
+    fi
+    # an older version, a half-finished run, or the patch removed by hand
+    turn_off || return 1
+    co=$target
+  fi
+
+  new_files_check "$src" || return 1
+  if ! g apply --check "$src/patch" 2>/dev/null; then
+    warn "it does not fit $co (made for Omarchy commit $(head -c 12 "$src/base" 2>/dev/null)). Nothing was changed."
+    return 1
+  fi
+  if ! install_copy "$src"; then
+    warn "could not copy the patch to $state. Nothing was changed."
+    forget
+    return 1
+  fi
+  if ! apply_all; then
+    warn "something went wrong; undoing."
+    turn_off
+    return 1
+  fi
+  rm -f "${state:?}/left-off"
+  say "on in $co. Run 'omarchy-restart-shell' to see it."
+}
+
+# ---------------------------------------------------------------- status
+status() {
+  if [[ -f $state/left-off ]]; then echo "depth off (left off: an Omarchy update no longer fits)"; return; fi
+  [[ -f $state/checkout ]] || { echo "depth off"; return; }
+  co=$(cat "$state/checkout")
+  if is_checkout "$co" && [[ $(patch_state "$pay") != absent ]]; then echo "depth on ours"; else echo "depth off"; fi
+}
+
+# ---------------------------------------------------------------- after a pull
+notes=()
+note() { warn "$1"; notes+=("$1"); }
+
+stash= # the autostash of the running pull; global, so the EXIT trap can still read it
+
+# park TREE: keep the user's edits in git's stash list instead of letting git apply them, and drop the autostash
+park() {
+  local commit message="your edits from before the update"
+  commit=$(g commit-tree "$1" -p "$stash^1" -p "$stash^2" -m "$message") &&
+    g update-ref --create-reflog -m "$message" refs/stash "$commit" &&
+    g update-ref -d MERGE_AUTOSTASH &&
+    note "Your own edits clash with the update. They are saved, not applied: see 'git -C $co stash list'."
+}
+
+# restore_edits: the autostash minus our patch, merged onto the new HEAD. The work tree is clean HEAD at this point.
+restore_edits() {
+  local index mine merged head
+  trap 'park "$stash^{tree}"' EXIT # whatever goes wrong, git must not merge the autostash itself
+  index=$state/index
+  mine=$(g rev-parse "$stash^{tree}")
+  if gi read-tree "$stash" && gi apply -R --cached "$pay/patch" 2>/dev/null; then mine=$(gi write-tree); else separable=0; fi
+  rm -f "${index:?}"
+  head=$(g rev-parse "HEAD^{tree}")
+  if [[ $mine != "$(g rev-parse "$stash^1^{tree}")" ]]; then
+    if merged=$(g merge-tree --write-tree --merge-base="$stash^1^{tree}" "$head" "$mine" 2>/dev/null) &&
+      { [[ $merged == "$head" ]] || g diff-tree -r -p --binary --full-index --no-renames "$head" "$merged" | g apply --whitespace=nowarn; }; then
+      kept=1
+      # files the user had added are added again
+      g diff-tree -r -z --no-renames --name-only --diff-filter=A "$head" "$merged" | (cd "$co" && xargs -0r git add --)
+    else
+      park "$mine" && trap - EXIT
+      return
+    fi
+  fi
+  g update-ref -d MERGE_AUTOSTASH && trap - EXIT
+}
+
+leave_off() {
+  [[ $(patch_state "$pay") != applied ]] || g apply -R --whitespace=nowarn "$pay/patch"
+  unhook
+  rm -rf "${pay:?}" "${state:?}/config" "${state:?}/checkout" "${state:?}/depth.sh"
+  : >"$state/left-off"
+  note "The update no longer fits depth (raised buttons, sunk wells), so it is left off. Run 'omarchy-restart-shell'."
+}
+
+post_merge() {
+  local top separable=1 kept=0 collision=0 file
+  [[ -f $state/checkout ]] || return 0
+  co=$(cat "$state/checkout")
+  top=$(git rev-parse --show-toplevel 2>/dev/null) && [[ $(realpath -- "$top") == "$co" ]] || return 0 # another worktree
+  lock || true
+  # a committer for park, whatever the checkout has
+  export GIT_AUTHOR_NAME=omaneu GIT_AUTHOR_EMAIL=omaneu@localhost GIT_COMMITTER_NAME=omaneu GIT_COMMITTER_EMAIL=omaneu@localhost
+  if stash=$(g rev-parse -q --verify MERGE_AUTOSTASH); then
+    restore_edits
+  else # git left the changed files of the work tree as they were, the user's version of our lines with them
+    separable=0 kept=1
+  fi
+
+  while read -r file; do tracked "$file" && collision=1; done < <(new_files "$pay")
+  if ((collision)); then leave_off
+  elif [[ $(patch_state "$pay") == applied ]]; then :
+  elif g apply --check "$pay/patch" 2>/dev/null; then
+    if ! { new_files_copy && g apply --whitespace=nowarn "$pay/patch"; }; then leave_off; fi
+  elif ((separable == 0 && kept)) && [[ $(patch_state "$pay") == mixed ]]; then : # the user's version of our lines is in
+  else leave_off # never while our lines are still there: the new files would go from under them
+  fi
+
+  ((${#notes[@]} == 0)) || ! command -v notify-send >/dev/null || notify-send "Neumorphism depth" "${notes[*]}" || true
+}
+
+case ${1:-} in
+  on)
+    lock && turn_on "${2:?usage: depth.sh on PAYLOAD}"
+    result=$?
+    above=${state%/*}
+    rmdir "${above:?}" 2>/dev/null # a refused run leaves no empty state folder
+    exit "$result" ;;
+  off)
+    if [[ -f $state/checkout || -f $state/left-off ]]; then
+      lock && turn_off && say "off. Run 'omarchy-restart-shell' to see it."
+    else
+      say "already off."
+    fi ;;
+  status) status ;;
+  post-merge) post_merge ;;
+  *) echo "usage: depth.sh on PAYLOAD | off | status | post-merge" >&2; exit 2 ;;
+esac

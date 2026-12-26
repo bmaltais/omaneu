@@ -11,8 +11,9 @@ omalook set neumorphism --yes     # installs the look's themes, then switches to
 omalook set stock                 # back to your earlier theme
 ```
 
-Or by hand: `./install.sh`, then `omarchy theme set neumorphism` (dark) or `neumorphism-light`. `./uninstall.sh` switches back to
-the theme you had and removes the two themes, nothing else.
+Or by hand: `./install.sh`, then `omarchy theme set neumorphism` (dark) or `neumorphism-light`, and `./extras on depth` if you
+want the raised and sunk controls. `./uninstall.sh` turns depth off, switches back to the theme you had and removes the two
+themes, nothing else.
 
 ## What it does, and what it cannot
 
@@ -21,10 +22,51 @@ the theme you had and removes the two themes, nothing else.
 | Windows | 24 px circular corners, a 1 px light edge (the highlight), one wide soft shadow cast down and to the right, gaps wide enough to show it | Hyprland draws one outer shadow per window. It has no inset shadow and no highlight on the opposite edge. |
 | Bar | A soft opaque bar, a touch lighter than the desktop | Depth by tone, no glass. |
 | Terminals, apps | Omarchy colours foot, Ghostty, and the rest from the palette (the look ships no terminal files) | |
-| Raised buttons, sunk wells | **No.** Not on windows, not inside other apps | They need a shell plugin that draws its own controls. That is a follow-up, not part of this repo yet. |
+| Raised buttons, sunk wells | In the Omarchy shell's shared controls, with the `depth` extra (below). **Not** on windows or inside other apps | The shell's own controls draw only flat fills and borders, so the extra patches them. |
 | Focus | A brighter edge and a deeper shadow on the focused window | The cue is subtle on purpose; there is no accent border. |
 
-The look declares no omalook extras (the bar, borders and shadows are in the themes), and no `dress` or `accent` command yet.
+The look declares one omalook extra, `depth` (the bar, borders and shadows are in the themes), and no `dress` or `accent`
+command yet.
+
+## The `depth` extra
+
+On by default in `omalook set neumorphism`. It changes the source of your shell, so it only works when Omarchy runs from a git
+checkout (`OMARCHY_PATH`, as after `omarchy dev link`). On the packaged `/usr/share/omarchy` it says so and changes nothing.
+
+```bash
+./extras on depth      # or omalook extras on depth; then omarchy-restart-shell to see it
+./extras off depth     # or omalook extras off depth; then omarchy-restart-shell
+./extras status
+```
+
+**What it does to the checkout**
+
+- Patches tracked files under `shell/` and adds a few files there (listed in `.git/info/exclude` while on). The payload is in
+  `depth/payload`.
+- Sets `pull.rebase=false` and `merge.autoStash=true` in that checkout's `.git/config`, so `omarchy update`
+  (`git pull --ff-only`) still works with changed files.
+- Installs a `.git/hooks/post-merge`. It never overwrites a hook of yours, and refuses when `core.hooksPath` is set.
+- Keeps a copy of the patch and of the hook's script in `~/.local/state/omaneu/depth`, so moving this repo or updating omalook
+  cannot break an update.
+
+`off` takes out exactly these changes and keeps your own edits; the config values go back to what they were. If you edited the
+same lines, or one of the added files, it says so and changes nothing. Config and hooks belong to the repository, so they also
+apply to its other worktrees (the hook does nothing there).
+
+**When an update clashes**
+
+- The update no longer fits the patch: the pull goes through, depth is left off (the shell is Omarchy's again), and you get one
+  notification. `extras status` says `depth off (left off: ...)`. A newer version of this look may fit again: turn it on.
+- Your own edits clash with the update: they are not merged, they are kept in `git stash list` of the checkout, and you are told.
+- No conflict markers are written in any of these cases.
+
+All of this rests on the hook: if you later set `core.hooksPath` (also globally), git no longer runs it and a clashing update
+can leave conflict markers, so turn depth off first.
+
+It checks that the patch applies, not that the result runs: an update that changes something the new code uses, in a file the
+patch does not touch, can still break the shell's look or loading. `./extras off depth` and `omarchy-restart-shell` undo it.
+
+`scripts/refresh-patch SOURCE-WORKTREE BASE` rewrites the payload from a worktree of the Omarchy shell.
 
 ## Colours
 
@@ -44,6 +86,7 @@ fill does not read as text, so Omarchy's `accent` is the text variant, and **tex
 ## Checks
 
 `scripts/check` (no compositor, nothing outside a scratch folder): Lua syntax and a unit test of the window values against a mock of
-Hyprland, the contrast of every palette pair, the terminal files Omarchy renders from the palettes, the manifest, and install,
-reinstall, refuse-a-foreign-folder and uninstall in a scratch HOME with a stub `omarchy`. What it cannot check is how Hyprland and the
-shell draw it: that needs a session.
+Hyprland, the contrast of every palette pair, the terminal files Omarchy renders from the palettes, the manifest, install,
+reinstall, refuse-a-foreign-folder and uninstall in a scratch HOME with a stub `omarchy`, and the depth extra on scratch git
+checkouts, updates included (`tests/depth_test.sh`). What it cannot check is how Hyprland and the shell draw it: that needs a
+session.

@@ -1,0 +1,450 @@
+#!/bin/bash
+# The depth extra on a scratch Omarchy: on/off, the user's own edits, `git pull --ff-only` (what omarchy update runs) with a
+# global pull.rebase=true, updates that are unrelated, near and clashing, and what it refuses. Every case has its own HOME and
+# clone and they run in parallel. Nothing outside a scratch folder.
+# shellcheck disable=SC2329 # the cases and their helpers are called through run_case
+set -u
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+
+mkdir -p "$work/bin"
+cat >"$work/bin/notify-send" <<'STUB'
+#!/bin/bash
+echo "$*" >>"$HOME/notified"
+STUB
+chmod +x "$work/bin/notify-send"
+
+export GIT_CONFIG_NOSYSTEM=1
+identity=(-c user.name=t -c user.email=t@t -c init.defaultBranch=main -c commit.gpgsign=false -c core.hooksPath=/dev/null)
+while read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars)
+
+# ---- the fixture: a small Omarchy, and a look whose payload scripts/refresh-patch makes from a changed copy of it
+numbered() { seq -f "$1 %g" 1 40; }
+build_fixture() {
+  local up=$work/upstream proto=$work/proto
+  mkdir -p "$up/shell/Ui" "$up/shell/Commons"
+  numbered button >"$up/shell/Ui/Button.qml"
+  numbered style >"$up/shell/Commons/Style.qml"
+  printf 'module qs.Ui\nButton 1.0 Button.qml\n' >"$up/shell/Ui/qmldir"
+  echo readme >"$up/shell/README.md"
+  numbered other >"$up/other.txt"
+  git "${identity[@]}" -C "$up" init -q
+  git "${identity[@]}" -C "$up" add -A
+  git "${identity[@]}" -C "$up" commit -qm base
+
+  cp -a "$up" "$proto"
+  sed -i 's/^button 20$/button 20 depth/' "$proto/shell/Ui/Button.qml"
+  sed -i 's/^style 10$/style 10\ndepth style/' "$proto/shell/Commons/Style.qml"
+  echo "DepthSurface 1.0 DepthSurface.qml" >>"$proto/shell/Ui/qmldir"
+  echo "docs are left out" >>"$proto/shell/README.md"
+  mkdir -p "$proto/shell/Ui/shaders"
+  echo "surface v1" >"$proto/shell/Ui/DepthSurface.qml"
+  echo "shader" >"$proto/shell/Ui/shaders/depth.frag"
+  printf 'qsb\0\1\2' >"$proto/shell/Ui/shaders/depth.frag.qsb"
+  git "${identity[@]}" -C "$proto" add -A
+  git "${identity[@]}" -C "$proto" commit -qm v1
+  make_look "$work/look" "$proto" || return 1
+
+  # a newer version: another line, a changed new file, one new file gone
+  sed -i 's/^button 30$/button 30 depth2/' "$proto/shell/Ui/Button.qml"
+  echo "surface v2" >"$proto/shell/Ui/DepthSurface.qml"
+  git "${identity[@]}" -C "$proto" rm -qf shell/Ui/shaders/depth.frag
+  git "${identity[@]}" -C "$proto" add -A
+  git "${identity[@]}" -C "$proto" commit -qm v2
+  make_look "$work/look2" "$proto"
+}
+make_look() { # make_look DIR PROTO
+  mkdir -p "$1/scripts" "$1/depth"
+  cp "$root/extras" "$root/install.sh" "$root/uninstall.sh" "$1/"
+  cp "$root/depth/depth.sh" "$1/depth/"
+  cp "$root/scripts/refresh-patch" "$1/scripts/"
+  "$1/scripts/refresh-patch" "$2" "$(git -C "$2" rev-list --max-parents=0 HEAD)" >/dev/null
+}
+
+# ---- helpers, inside a case
+fail() { echo "FAIL $name: $*"; bad=1; }
+x() { env -i PATH="$work/bin:/usr/bin" HOME="$h" OMARCHY_PATH="$co" LANG=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 "$@"; }
+ex() { x "$look/extras" "$@" >"$h/out" 2>&1; }
+must() { ex "$@" || fail "extras $* failed: $(cat "$h/out")"; }
+refused() { ex "$@" && fail "extras $* succeeded, it should refuse"; }
+says() { grep -q -- "$1" "$h/out" || fail "output lacks '$1': $(cat "$h/out")"; }
+is() { # is "depth on ours"
+  local got
+  got=$(x "$look/extras" status)
+  [[ $got == "$1"* ]] || fail "status is '$got', not '$1'"
+}
+c() { git "${identity[@]}" -C "$co" "$@"; }
+up() { # up FILE SED-EXPRESSION: an update lands upstream
+  sed -i "$2" "$h/upstream/$1"
+  git "${identity[@]}" -C "$h/upstream" add -A
+  git "${identity[@]}" -C "$h/upstream" commit -qm update
+}
+pull() { # what omarchy update runs
+  x git -C "$co" pull --ff-only >"$h/pull" 2>&1 || fail "pull failed: $(cat "$h/pull")"
+  [[ $(c rev-parse HEAD) == "$(git -C "$h/upstream" rev-parse HEAD)" ]] || fail "pull did not reach upstream's HEAD"
+  clean_of_conflicts
+}
+clean_of_conflicts() {
+  grep -rqE '^(<<<<<<<|=======|>>>>>>>)' "$co" --exclude-dir=.git && fail "conflict markers: $(cat "$h/pull")"
+  [[ -z $(c ls-files -u) ]] || fail "unmerged files"
+  c rev-parse -q --verify MERGE_AUTOSTASH >/dev/null && fail "an autostash is left"
+}
+has() { grep -qxF -- "$2" "$co/$1" || fail "$1 lacks the line '$2'"; }
+hasnt() { grep -qxF -- "$2" "$co/$1" 2>/dev/null && fail "$1 still has the line '$2'"; }
+snapshot() { # everything that must come back: files, folders, config, exclude, hooks, status, stash
+  (
+    cd "$co" || exit
+    find . -path ./.git -prune -o -type f -print0 | sort -z | xargs -0r sha256sum
+    find . -path ./.git -prune -o -type d -print | sort
+    cat .git/config .git/info/exclude
+    ls .git/hooks
+    git status --porcelain
+    git for-each-ref refs/stash
+  )
+}
+same() { diff <(echo "$1") <(snapshot) >"$h/diff" || fail "checkout differs: $(cat "$h/diff")"; }
+is_on() {
+  is "depth on ours"
+  has shell/Ui/Button.qml "button 20 depth"
+  has shell/Ui/DepthSurface.qml "surface v1"
+  [[ -x $co/.git/hooks/post-merge ]] || fail "no hook"
+}
+is_left_off() {
+  is "depth off (left off"
+  hasnt shell/Ui/Button.qml "button 20 depth"
+  hasnt shell/Ui/qmldir "DepthSurface 1.0 DepthSurface.qml"
+  [[ ! -e $co/shell/Ui/shaders && ! -e $co/.git/hooks/post-merge ]] || fail "left off, but files or the hook remain"
+  grep -q omaneu "$co/.git/info/exclude" && fail "left off, but exclude lines remain"
+  c config --local --get pull.rebase >/dev/null && fail "left off, but pull.rebase remains"
+  c config --local --get merge.autoStash >/dev/null && fail "left off, but merge.autoStash remains"
+  [[ $(wc -l <"$h/notified" 2>/dev/null) == 1 ]] || fail "not notified exactly once"
+}
+
+# ---- the cases
+case_roundtrip() {
+  local before
+  before=$(snapshot)
+  must off depth
+  says "already off"
+  same "$before"
+  is "depth off"
+  must on depth
+  says "omarchy-restart-shell"
+  is_on
+  [[ $(c config --local pull.rebase) == false && $(c config --local merge.autoStash) == true ]] || fail "config not set"
+  [[ $(c status --porcelain) != *'??'* ]] || fail "new files are not excluded"
+  [[ $(c status --porcelain) != *README* ]] || fail "docs were patched"
+  cmp -s "$co/shell/Ui/shaders/depth.frag.qsb" "$work/look/depth/payload/files/shell/Ui/shaders/depth.frag.qsb" || fail "qsb differs"
+  must on all
+  says "already on"
+  is_on
+  must off depth
+  says "omarchy-restart-shell"
+  same "$before"
+  must off all
+  same "$before"
+  refused on nothing
+}
+case_config_before() { # values the user had come back as they were
+  local before
+  c config --local pull.rebase true
+  c config --local merge.autoStash false
+  c config --local branch.main.rebase true
+  before=$(cat "$co/.git/config")
+  must on depth
+  [[ $(c config --local branch.main.rebase) == false ]] || fail "the branch's rebase still wins"
+  up other.txt 's/^other 5$/other 5 new/'
+  pull
+  is_on
+  must off depth
+  [[ $(cat "$co/.git/config") == "$before" ]] || fail "config not restored: $(diff <(echo "$before") "$co/.git/config")"
+}
+case_dirty_other() {
+  local before
+  echo mine >>"$co/other.txt"
+  echo new-of-mine >"$co/mine.txt"
+  c add mine.txt
+  before=$(snapshot)
+  must on depth
+  must off depth
+  same "$before"
+  must on depth
+  up shell/Commons/Style.qml 's/^style 35$/style 35 new/'
+  pull
+  is_on
+  has other.txt mine
+  [[ $(c status --porcelain mine.txt) == "A  mine.txt" && $(cat "$co/mine.txt") == new-of-mine ]] || fail "the added file was lost"
+  has shell/Commons/Style.qml "style 35 new"
+}
+case_dirty_same() { # own edits in a file the patch changes
+  local before
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  before=$(snapshot)
+  must on depth
+  is_on
+  has shell/Ui/Button.qml "button 2 mine"
+  must off depth
+  same "$before"
+  must on depth
+  up shell/Ui/Button.qml 's/^button 38$/button 38 new/'
+  pull
+  is_on
+  has shell/Ui/Button.qml "button 2 mine"
+  has shell/Ui/Button.qml "button 38 new"
+  must off depth
+  [[ $(c diff --numstat) == $'1\t1\tshell/Ui/Button.qml' ]] || fail "more than the user's edit is left: $(c diff)"
+}
+case_update_unrelated() {
+  must on depth
+  up other.txt 's/^other 3$/other 3 new/'
+  pull
+  is_on
+  has other.txt "other 3 new"
+  [[ ! -e $h/notified ]] || fail "notified about a good update"
+  up shell/Ui/Button.qml 's/^button 1$/button 1 new\nbutton added/'
+  pull
+  is_on
+  must off depth
+  [[ -z $(c status --porcelain) ]] || fail "not clean after off: $(c status --porcelain)"
+  up other.txt 's/^other 4$/other 4 new/'
+  c config --local pull.rebase false # the global pull.rebase is back after off; nothing dirty, so it pulls
+  pull
+}
+case_update_near() {
+  must on depth
+  up shell/Ui/Button.qml 's/^button 18$/button 18 new/'
+  pull
+  has shell/Ui/Button.qml "button 18 new"
+  is_left_off
+  [[ -z $(c status --porcelain) ]] || fail "not clean: $(c status --porcelain)"
+}
+case_update_clash() {
+  must on depth
+  up shell/Ui/Button.qml 's/^button 20$/button 20 upstream/'
+  pull
+  has shell/Ui/Button.qml "button 20 upstream"
+  is_left_off
+  [[ -z $(c status --porcelain) ]] || fail "not clean: $(c status --porcelain)"
+  refused on depth
+  says "does not fit"
+  is "depth off (left off"
+  must off depth
+  is "depth off"
+  [[ ! -e $h/.local/state/omaneu ]] || fail "state left behind"
+}
+case_clash_with_own_edits() { # own edits survive an update that drops depth
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  echo mine >>"$co/other.txt"
+  must on depth
+  up shell/Ui/Button.qml 's/^button 20$/button 20 upstream/'
+  pull
+  is_left_off
+  has shell/Ui/Button.qml "button 2 mine"
+  has shell/Ui/Button.qml "button 20 upstream"
+  has other.txt mine
+}
+case_own_edits_clash() { # the user's edit clashes, depth's lines do not
+  sed -i 's/^other 7$/other 7 mine/' "$co/other.txt"
+  must on depth
+  up other.txt 's/^other 7$/other 7 upstream/'
+  pull
+  is_on
+  has other.txt "other 7 upstream"
+  [[ $(c show refs/stash:other.txt) == *"other 7 mine"* ]] || fail "the user's edit is not in the stash list"
+  [[ $(c show refs/stash:shell/Ui/Button.qml) != *"20 depth"* ]] || fail "our patch is in the stash"
+  grep -q "stash list" "$h/notified" || fail "not told where the edits are"
+}
+case_upstream_ships_our_file() {
+  must on depth
+  echo "upstream's own" >"$h/upstream/shell/Ui/DepthSurface.qml"
+  up other.txt 's/^other 3$/other 3 new/'
+  pull
+  [[ $(cat "$co/shell/Ui/DepthSurface.qml") == "upstream's own" ]] || fail "upstream's file was changed"
+  is_left_off
+  [[ -z $(c status --porcelain) ]] || fail "not clean: $(c status --porcelain)"
+  must off depth
+  [[ $(cat "$co/shell/Ui/DepthSurface.qml") == "upstream's own" ]] || fail "off removed upstream's file"
+}
+case_user_changed_our_lines() {
+  local before
+  must on depth
+  sed -i 's/^button 20 depth$/button 20 mine/' "$co/shell/Ui/Button.qml"
+  before=$(snapshot)
+  refused off depth
+  says "Nothing was changed"
+  same "$before"
+  must on depth # idempotent: still on, the user's line stays
+  says "already on"
+  same "$before"
+  echo "mine" >>"$co/shell/Ui/DepthSurface.qml"
+  before=$(snapshot)
+  must on depth
+  same "$before"
+  refused off depth
+  sed -i '/^mine$/d' "$co/shell/Ui/DepthSurface.qml"
+  before=$(snapshot)
+  x "$look/uninstall.sh" >"$h/out" 2>&1 && fail "uninstall went ahead"
+  says "Nothing removed"
+  same "$before"
+  up other.txt 's/^other 3$/other 3 new/'
+  pull
+  has shell/Ui/Button.qml "button 20 mine"
+  is "depth on ours"
+  c config --local --unset merge.autoStash # no autostash: the hook finds the edited lines in the work tree
+  up other.txt 's/^other 4$/other 4 new/'
+  pull
+  has shell/Ui/DepthSurface.qml "surface v1"
+  is "depth on ours"
+  c config --local merge.autoStash true
+  up shell/Ui/Button.qml 's/^button 20$/button 20 upstream/'
+  pull
+  has shell/Ui/Button.qml "button 20 upstream"
+  is_left_off
+  [[ $(c show refs/stash:shell/Ui/Button.qml) == *"button 20 mine"* ]] || fail "the user's edit was lost"
+}
+case_refuses() {
+  local before
+  printf '#!/bin/sh\necho theirs\n' >"$co/.git/hooks/post-merge"
+  before=$(snapshot)
+  refused on depth
+  says "not ours"
+  same "$before"
+  rm "${co:?}/.git/hooks/post-merge"
+  c config --local core.hooksPath .githooks
+  before=$(snapshot)
+  refused on depth
+  says "core.hooksPath"
+  same "$before"
+  c config --local --unset core.hooksPath
+  echo mine >"$co/shell/Ui/DepthSurface.qml"
+  before=$(snapshot)
+  refused on depth
+  says "not overwriting"
+  same "$before"
+  rm "${co:?}/shell/Ui/DepthSurface.qml"
+  sed -i 's/^button 20$/button 20 mine/' "$co/shell/Ui/Button.qml"
+  before=$(snapshot)
+  refused on depth
+  says "does not fit"
+  same "$before"
+  is "depth off"
+}
+case_no_checkout() {
+  rm -rf "${co:?}/.git"
+  local before
+  before=$(cd "$co" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+  refused on depth
+  says "not a git checkout"
+  [[ $before == "$(cd "$co" && find . -type f -print0 | sort -z | xargs -0 sha256sum)" ]] || fail "files changed"
+  is "depth off"
+  must off depth
+  [[ ! -e $h/.local/state/omaneu ]] || fail "state made"
+}
+case_half_done() { # a step fails: everything is undone. A patch removed by hand: off and on both cope
+  local before
+  before=$(snapshot)
+  chmod a-w "$co/shell/Ui"
+  refused on depth
+  chmod u+w "$co/shell/Ui"
+  says "undoing"
+  same "$before"
+  must on depth
+  c checkout -q -- shell
+  is "depth off"
+  must on depth
+  is_on
+  rm "${co:?}/shell/Ui/shaders/depth.frag"
+  must on depth
+  [[ -f $co/shell/Ui/shaders/depth.frag ]] || fail "a missing new file was not put back"
+  c checkout -q -- shell
+  must off depth
+  same "$before"
+}
+case_look_moved() { # the hook runs the installed copy
+  cp -a "$look" "$h/look"
+  look=$h/look
+  must on depth
+  rm -rf "${h:?}/look"
+  look=$work/look
+  up shell/Ui/Button.qml 's/^button 20$/button 20 upstream/'
+  pull
+  is_left_off
+}
+case_state_gone() { # the state folder was deleted: still no conflict markers
+  must on depth
+  rm -rf "${h:?}/.local/state/omaneu"
+  up shell/Ui/Button.qml 's/^button 20$/button 20 upstream/'
+  pull
+  has shell/Ui/Button.qml "button 20 upstream"
+  [[ $(c show refs/stash:shell/Ui/Button.qml) == *"button 20 depth"* ]] || fail "the changes were not kept in the stash list"
+}
+case_newer_version() {
+  local before
+  before=$(snapshot)
+  must on depth
+  look=$work/look2
+  must on depth
+  has shell/Ui/Button.qml "button 30 depth2"
+  has shell/Ui/Button.qml "button 20 depth"
+  has shell/Ui/DepthSurface.qml "surface v2"
+  [[ ! -e $co/shell/Ui/shaders/depth.frag ]] || fail "a new file of the older version remains"
+  must off depth
+  same "$before"
+  # one that does not fit leaves the applied one as it is
+  look=$work/look
+  must on depth
+  sed -i 's/^button 30$/button 30 mine/' "$co/shell/Ui/Button.qml"
+  look=$work/look2
+  must on depth
+  says "keeping the one already applied"
+  is_on
+  has shell/Ui/Button.qml "button 30 mine"
+}
+case_other_worktree_and_uninstall() {
+  local before next
+  before=$(snapshot)
+  must on depth
+  c worktree add -q -b side "$h/side" HEAD
+  next=$(c commit-tree "HEAD^{tree}" -p HEAD -m next)
+  c checkout -q -- shell # were the hook to act for the other worktree, it would patch this one again
+  git "${identity[@]}" -c core.hooksPath="$co/.git/hooks" -C "$h/side" merge -q --ff-only "$next" >"$h/out" 2>&1 ||
+    fail "merge in the other worktree: $(cat "$h/out")"
+  hasnt shell/Ui/Button.qml "button 20 depth"
+  [[ -z $(git -C "$h/side" status --porcelain) ]] || fail "the other worktree was touched"
+  must on depth
+  is_on
+  c worktree remove --force "$h/side"
+  c branch -qD side
+  x "$look/uninstall.sh" >"$h/out" 2>&1 || fail "uninstall: $(cat "$h/out")"
+  same "$before"
+}
+
+run_case() {
+  name=$1 bad=0 h=$work/cases/$1 look=$work/look
+  co=$h/omarchy
+  mkdir -p "$h"
+  printf '[pull]\n\trebase = true\n[user]\n\tname = t\n\temail = t@t\n' >"$h/.gitconfig"
+  cp -a "$work/upstream" "$h/upstream"
+  git clone -q "$h/upstream" "$co"
+  "case_$1"
+  return "$bad"
+}
+
+build_fixture || { echo "FAIL depth: the fixture could not be built"; exit 1; }
+failed=0
+declare -A pids=()
+for fn in $(compgen -A function case_); do
+  (run_case "${fn#case_}") >"$work/${fn#case_}.log" 2>&1 &
+  pids[${fn#case_}]=$!
+done
+for name in "${!pids[@]}"; do
+  if ! wait "${pids[$name]}"; then
+    failed=1
+    echo "FAIL $name"
+  fi
+  cat "$work/$name.log"
+done
+((failed == 0)) && echo "depth: ${#pids[@]} cases ok"
+exit "$failed"

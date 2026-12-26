@@ -1,0 +1,394 @@
+diff --git a/shell/Commons/Style.qml b/shell/Commons/Style.qml
+index cd86476d68980057d4d495fbf5fdef27105c94f7..5e53047285755fad5d44046eb28152b4849891a6 100644
+--- a/shell/Commons/Style.qml
++++ b/shell/Commons/Style.qml
+@@ -204,6 +204,22 @@ QtObject {
+   readonly property color selectedAccentFill: Util.alpha(Commons.Color.accent, selectedFillAlpha)
+   readonly property color selectionFill: selectionFillFor(Commons.Color.foreground, Commons.Color.accent, Commons.Color.urgent)
+ 
++  // ---------------------------------------------------------- depth
++  //
++  // Soft-UI depth, from [depth] in shell.toml. Off unless the theme asks for
++  // it: controls then stand out of the panel, and what holds a value is sunk.
++  property var depthOverrides: ({})
++  readonly property QtObject depth: QtObject {
++    readonly property bool enabled: root.boolToken(root.depthOverrides["enabled"], false)
++    readonly property color surface: root.colorFromHex(root.depthOverrides["surface"], Commons.Color.background)
++    readonly property color well: root.colorFromHex(root.depthOverrides["well"], Commons.Color.background)
++    readonly property color dark: root.colorFromHex(root.depthOverrides["dark"], Qt.rgba(0, 0, 0, 0.4))
++    readonly property color light: root.colorFromHex(root.depthOverrides["light"], Qt.rgba(1, 1, 1, 0.1))
++    readonly property color edge: root.colorFromHex(root.depthOverrides["edge"], Qt.rgba(0, 0, 0, 0))
++    readonly property color fill: root.colorFromHex(root.depthOverrides["fill"], Commons.Color.accent)
++    readonly property real distance: root.spaceReal(Number(root.depthOverrides["distance"]) || 4)
++  }
++
+   // ---------------------------------------------------------- spacing
+   //
+   // The spacing scale is the shell equivalent of rem for margins, gaps,
+@@ -460,6 +476,7 @@ QtObject {
+     var barOut = {}
+     var styleOut = {}
+     var spacingOut = {}
++    var depthOut = {}
+     var nextBase = 12
+     var nextSpacingScale = 1.0
+     var nextSpacingScaleWithFont = true
+@@ -494,6 +511,8 @@ QtObject {
+           if (key === "scale") nextSpacingScale = fval
+           else spacingOut[key] = fval
+         }
++      } else if (section === "depth") {
++        depthOut[key] = raw
+       } else if (section === "controls" || section === "style") {
+         // Strings are passed through; styleRawNum/styleString coerce on read.
+         // [style] is the legacy name for [controls].
+@@ -513,6 +532,7 @@ QtObject {
+     barScaleWithFont = nextBarScaleWithFont
+     spacingOverrides = spacingOut
+     styleOverrides = styleOut
++    depthOverrides = depthOut
+   }
+ 
+   property Process hyprctlProc: Process {
+diff --git a/shell/Ui/BorderSurface.qml b/shell/Ui/BorderSurface.qml
+index 50714e52133b1efc6ff304431baac474f456e682..73e9d2c4afd6cda40a308f70f9dafb444fc3a6cb 100644
+--- a/shell/Ui/BorderSurface.qml
++++ b/shell/Ui/BorderSurface.qml
+@@ -8,6 +8,9 @@ Rectangle {
+   id: root
+ 
+   property var borderSpec: Border.none()
++  // "raised" or "sunk", in a theme with [depth]; nothing in any other.
++  property string depth: ""
++  property real depthDistance: Style.depth.distance
+   property real padding: 0
+   property real topPadding: padding
+   property real rightPadding: padding
+@@ -27,6 +30,20 @@ Rectangle {
+   border.color: Border.canUseNative(borderSpec) ? Border.color(borderSpec) : "transparent"
+   border.width: Border.canUseNative(borderSpec) ? Border.uniformWidth(borderSpec) : 0
+ 
++  Loader {
++    anchors.fill: parent
++    z: -1
++    active: Style.depth.enabled && root.depth !== ""
++
++    sourceComponent: Item {
++      DepthSurface {
++        radius: root.radius
++        sunk: root.depth === "sunk"
++        offset: root.depthDistance
++      }
++    }
++  }
++
+   Loader {
+     anchors.fill: parent
+     active: root.usesOverlayBorder
+diff --git a/shell/Ui/Button.qml b/shell/Ui/Button.qml
+index 5d34baa10c782b141d120eb219f13ff7bee5c122..e08cffd7554b561e0a436c2ae511bf1dccc7918b 100644
+--- a/shell/Ui/Button.qml
++++ b/shell/Ui/Button.qml
+@@ -76,6 +76,7 @@ BorderSurface {
+   implicitWidth: _contentNaturalWidth + horizontalPadding * 2 + _reservedBorderLeft + _reservedBorderRight
+   implicitHeight: row.implicitHeight + verticalPadding * 2 + _reservedBorderTop + _reservedBorderBottom
+   radius: Style.cornerRadius
++  depth: mouseArea.pressed || selected || active ? "sunk" : "raised"
+ 
+   readonly property bool hot: mouseArea.containsMouse || hasCursor
+   readonly property bool _showFocusRing: focusable && activeFocus
+diff --git a/shell/Ui/CursorSurface.qml b/shell/Ui/CursorSurface.qml
+index 1563f982383b9b80ccead34f9a8e28d5019d4cbe..ec19f63f835c22295dc0e83d56730c7949c96b3a 100644
+--- a/shell/Ui/CursorSurface.qml
++++ b/shell/Ui/CursorSurface.qml
+@@ -26,6 +26,8 @@ BorderSurface {
+   property color currentFill: Style.selectedFillFor(foreground, accent)
+ 
+   radius: Style.cornerRadius
++  depth: hasCursor ? "raised" : current ? "sunk" : ""
++  depthDistance: Style.depth.distance * 0.6
+ 
+   color: hasCursor ? fill : (current ? currentFill : "transparent")
+   borderSpec: root.hasCursor
+diff --git a/shell/Ui/HeroButton.qml b/shell/Ui/HeroButton.qml
+index 93024f84bd256a0de3c1da2e70431a696d8ce356..33533d17f044c6b8f10602e9ce679cda63ad4f7e 100644
+--- a/shell/Ui/HeroButton.qml
++++ b/shell/Ui/HeroButton.qml
+@@ -4,8 +4,9 @@ import qs.Commons as Commons
+ 
+ // The square in a panel hero's corner, such as the agents panel's +: grey
+ // until hovered or reached by the keyboard, then outlined in the accent.
+-Rectangle {
++BorderSurface {
+   id: heroButton
++  depth: heroMouse.pressed ? "sunk" : "raised"
+   signal clicked()
+   signal hovered()
+   property string glyph: ""
+@@ -18,9 +19,8 @@ Rectangle {
+   implicitWidth: Style.space(34)
+   implicitHeight: implicitWidth
+   radius: Style.cornerRadius
+-  color: Util.alpha(grey, 0.12)
+-  border.width: hot ? Math.max(1, Style.hoverBorderWidth) : 0
+-  border.color: Commons.Color.accent
++  color: Style.depth.enabled ? "transparent" : Util.alpha(grey, 0.12)
++  borderSpec: hot ? Border.flat(Commons.Color.accent, Math.max(1, Style.hoverBorderWidth)) : Border.none()
+ 
+   Text {
+     anchors.centerIn: parent
+diff --git a/shell/Ui/KeyboardPanel.qml b/shell/Ui/KeyboardPanel.qml
+index ed6251dda182ffa0366ce94ecba63ac7abc784ae..be58b6244438467f1489a650c5a7da9f693e4d93 100644
+--- a/shell/Ui/KeyboardPanel.qml
++++ b/shell/Ui/KeyboardPanel.qml
+@@ -531,6 +531,8 @@ PanelWindow {
+     // crops it.
+     clip: root.morph < 1 || root.drawnHeight < root.contentHeight - 0.5
+     color: Commons.Color.popups.background
++    depth: "raised"
++    depthDistance: Style.depth.distance * 1.75
+     borderSpec: root.borderSpec
+     padding: root.padding
+     radius: Style.cornerRadius
+diff --git a/shell/Ui/PanelActionButton.qml b/shell/Ui/PanelActionButton.qml
+index 33971184a8ae4a9eecc80f2aa372c710ecc3630e..859d8d350a271794429b5b629a4ec5b2ead6715e 100644
+--- a/shell/Ui/PanelActionButton.qml
++++ b/shell/Ui/PanelActionButton.qml
+@@ -58,6 +58,8 @@ BorderSurface {
+   implicitWidth: size
+   implicitHeight: size
+   radius: Style.cornerRadius
++  depth: mouse.pressed ? "sunk" : "raised"
++  depthDistance: Style.depth.distance * 0.6
+ 
+   readonly property bool _showFocusRing: focusable && activeFocus
+   readonly property bool _hot: (mouse.containsMouse || root.hasCursor) && root.enabled
+diff --git a/shell/Ui/PanelSeparator.qml b/shell/Ui/PanelSeparator.qml
+index 57d879b3ee7fc5a401e27722b3428fb3e96daa11..2e2e25baf1086dc6e8c95e56cd2ef9609827c59c 100644
+--- a/shell/Ui/PanelSeparator.qml
++++ b/shell/Ui/PanelSeparator.qml
+@@ -1,4 +1,5 @@
+ import QtQuick
++import qs.Commons
+ import qs.Commons as Commons
+ 
+ // 1px horizontal divider for panel sections. The alpha-on-foreground tint
+@@ -14,5 +15,14 @@ Rectangle {
+   implicitWidth: 100
+   implicitHeight: 1
+   height: 1
+-  color: Qt.rgba(foreground.r, foreground.g, foreground.b, strength)
++  color: Style.depth.enabled ? Style.depth.dark : Qt.rgba(foreground.r, foreground.g, foreground.b, strength)
++
++  // With depth the rule is a groove: its far edge catches the light.
++  Rectangle {
++    visible: Style.depth.enabled
++    y: 1
++    width: parent.width
++    height: 1
++    color: Style.depth.light
++  }
+ }
+diff --git a/shell/Ui/PanelSlider.qml b/shell/Ui/PanelSlider.qml
+index 39b4d976a915d2c211ac2d536866dd1ec682ba74..3fcfd558434a1a3bbdebeaeb2c0a7ab2683393a8 100644
+--- a/shell/Ui/PanelSlider.qml
++++ b/shell/Ui/PanelSlider.qml
+@@ -12,11 +12,11 @@ Item {
+   property real step: 0.05
+   property bool integer: false
+   property color trackColor: bar ? Style.selectedFillFor(bar.foreground, Commons.Color.accent) : "#333"
+-  property color fillColor: bar ? bar.foreground : Commons.Color.foreground
++  property color fillColor: Style.depth.enabled ? Style.depth.fill : bar ? bar.foreground : Commons.Color.foreground
+   property color knobColor: bar ? bar.foreground : Commons.Color.foreground
+   property bool dragging: false
+-  property real trackHeight: Math.max(4, Math.round(Style.spacing.controlHeight * 0.11))
+-  property real knobSize: Math.max(14, Math.round(Style.spacing.controlHeight * 0.38))
++  property real trackHeight: Style.depth.enabled ? Style.space(10) : Math.max(4, Math.round(Style.spacing.controlHeight * 0.11))
++  property real knobSize: Style.depth.enabled ? Style.space(20) : Math.max(14, Math.round(Style.spacing.controlHeight * 0.38))
+   property real liveValue: value
+ 
+   // macOS-style notches. When > 1, that many evenly-spaced tick marks are cut
+@@ -48,8 +48,10 @@ Item {
+     return track.x + track.width * (root.mirrored ? 1 - fraction : fraction)
+   }
+ 
+-  Rectangle {
++  BorderSurface {
+     id: track
++    depth: "sunk"
++    depthDistance: Style.depth.distance * 0.5
+     anchors.verticalCenter: parent.verticalCenter
+     anchors.left: parent.left
+     anchors.right: parent.right
+@@ -57,7 +59,7 @@ Item {
+     anchors.rightMargin: root.knobSize / 2
+     height: root.trackHeight
+     radius: height / 2
+-    color: root.trackColor
++    color: Style.depth.enabled ? "transparent" : root.trackColor
+   }
+ 
+   Rectangle {
+@@ -93,8 +95,10 @@ Item {
+     width: root.knobSize
+     height: root.knobSize
+     radius: root.knobSize / 2
+-    color: root.knobColor
+-    borderSpec: Border.flat(root.bar ? root.bar.background : "#101315", Math.max(1, Style.space(2)))
++    depth: "raised"
++    depthDistance: Style.depth.distance * 0.5
++    color: Style.depth.enabled ? "transparent" : root.knobColor
++    borderSpec: Style.depth.enabled ? Border.none() : Border.flat(root.bar ? root.bar.background : "#101315", Math.max(1, Style.space(2)))
+     anchors.verticalCenter: track.verticalCenter
+     x: root.trackX(root.progress) - width / 2
+     scale: root._hot ? 1.15 : 1.0
+diff --git a/shell/Ui/TextField.qml b/shell/Ui/TextField.qml
+index a4f8717d4f007052cc7826ea480a132010a4837b..8e4b9104016e996ca8b1db2b8672afc7d0526cd8 100644
+--- a/shell/Ui/TextField.qml
++++ b/shell/Ui/TextField.qml
+@@ -65,5 +65,7 @@ TextField {
+     color: Style.controlFill(root._focused, root._hot, root.foreground, root.accent)
+     borderSpec: root._borderSpec
+     radius: Style.cornerRadius
++    depth: "sunk"
++    depthDistance: Style.depth.distance * 0.75
+   }
+ }
+diff --git a/shell/Ui/ToggleSwitch.qml b/shell/Ui/ToggleSwitch.qml
+index 047e8d003d21055e20062d6bfe2a58952b18b7f4..d921141a48ee514f592e4d39754bfe4ae790d958 100644
+--- a/shell/Ui/ToggleSwitch.qml
++++ b/shell/Ui/ToggleSwitch.qml
+@@ -89,20 +89,24 @@ Item {
+     height: root.trackHeight
+     anchors.centerIn: parent
+     radius: root.rounded ? height / 2 : 0
+-    color: root.checked
++    depth: "sunk"
++    depthDistance: Style.depth.distance * 0.6
++    color: Style.depth.enabled ? "transparent" : root.checked
+       ? Style.selectedFillFor(root.foreground, root.accent)
+       : Style.normalFillFor(root.foreground, root.accent)
+-    borderSpec: Border.controlSpec(root.checked ? "selected" : "normal", root.foreground, root.accent)
++    borderSpec: Style.depth.enabled ? Border.none() : Border.controlSpec(root.checked ? "selected" : "normal", root.foreground, root.accent)
+ 
+     Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+ 
+-    Rectangle {
++    BorderSurface {
++      depth: "raised"
++      depthDistance: Style.depth.distance * 0.4
+       width: root.knobSize
+       height: root.knobSize
+       radius: root.rounded ? height / 2 : 0
+       x: root.checked !== root.mirrored ? track.width - width - root.knobInset : root.knobInset
+       y: root.knobInset
+-      color: root.checked ? Style.selectedStateColor(root.foreground, root.accent) : Qt.darker(root.foreground, 1.25)
++      color: Style.depth.enabled ? (root.checked ? Style.depth.fill : "transparent") : root.checked ? Style.selectedStateColor(root.foreground, root.accent) : Qt.darker(root.foreground, 1.25)
+ 
+       Behavior on x { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+       Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+diff --git a/shell/Ui/qmldir b/shell/Ui/qmldir
+index 32cc6f2625611afd36345c3481d95f36b5284dfa..313557d6cbf1e2b358e99e80474f0ed48491fff9 100644
+--- a/shell/Ui/qmldir
++++ b/shell/Ui/qmldir
+@@ -12,6 +12,7 @@ ButtonGroup 1.0 ButtonGroup.qml
+ ConfirmDialog 1.0 ConfirmDialog.qml
+ HeroButton 1.0 HeroButton.qml
+ CursorSurface 1.0 CursorSurface.qml
++DepthSurface 1.0 DepthSurface.qml
+ Dropdown 1.0 Dropdown.qml
+ EdgeMist 1.0 EdgeMist.qml
+ FilterInput 1.0 FilterInput.qml
+diff --git a/shell/plugins/agents/Panel.qml b/shell/plugins/agents/Panel.qml
+index c350fa945a1025850d013f44a936cc9e2e44f2c2..29376017d905710b2c1b1b6b744afc67feba4ce6 100644
+--- a/shell/plugins/agents/Panel.qml
++++ b/shell/plugins/agents/Panel.qml
+@@ -2214,8 +2214,12 @@ Panel {
+         anchors.fill: parent
+         anchors.leftMargin: -overhang
+         anchors.rightMargin: -reach
++        // The clip leaves the same room above and below for raised controls' shadows.
++        readonly property real shade: Style.depth.enabled ? overhang : 0
++        anchors.topMargin: -shade
++        anchors.bottomMargin: -shade
+         contentWidth: width
+-        contentHeight: column.implicitHeight
++        contentHeight: column.implicitHeight + shade * 2
+         clip: true
+         boundsBehavior: Flickable.StopAtBounds
+         flickableDirection: Flickable.VerticalFlick
+@@ -2230,6 +2234,7 @@ Panel {
+           // The overhang sits on the start side, which is the right when
+           // mirrored; there the scroll bar takes the left instead.
+           x: LayoutMirroring.enabled ? panelFlick.reach : panelFlick.overhang
++          y: panelFlick.shade
+           width: panelFlick.width - panelFlick.overhang - panelFlick.reach
+           spacing: Style.space(16)
+ 
+@@ -3709,7 +3714,8 @@ Panel {
+ 
+   // A starter: its glyph and what it makes, on a soft tile that warms to the
+   // accent on hover.
+-  component StarterTile: Rectangle {
++  component StarterTile: BorderSurface {
++    depth: tileMouse.pressed ? "sunk" : "raised"
+     id: tile
+     signal clicked()
+     signal hovered()
+@@ -3719,7 +3725,7 @@ Panel {
+     readonly property bool hot: hasCursor || tileMouse.containsMouse
+     implicitHeight: tileBody.implicitHeight + Style.space(20)
+     radius: Style.cornerRadius
+-    color: hot ? root.alpha(Commons.Color.accent, 0.14) : root.alpha(root.foreground, 0.05)
++    color: hot ? root.alpha(Commons.Color.accent, 0.14) : Style.depth.enabled ? "transparent" : root.alpha(root.foreground, 0.05)
+     onHasCursorChanged: if (hasCursor) root.revealItem(tile)
+ 
+     Row {
+@@ -3972,27 +3978,31 @@ Panel {
+     id: meter
+     property real value: -1
+     property bool alarming: false
+-    property real thickness: Math.max(Style.space(4), Math.round(Style.spacing.controlHeight * 0.14))
++    property real thickness: Style.depth.enabled ? Style.space(10) : Math.max(Style.space(4), Math.round(Style.spacing.controlHeight * 0.14))
+ 
+     // Other allowances on the same clock, drawn as ticks across the track.
+     property var markers: []
+ 
+     implicitHeight: thickness
+ 
+-    Rectangle {
++    BorderSurface {
+       id: meterTrack
++      depth: "sunk"
++      depthDistance: Style.depth.distance * 0.5
+       anchors.fill: parent
+       radius: height / 2
+-      color: root.track
++      color: Style.depth.enabled ? "transparent" : root.track
+     }
+ 
+     Rectangle {
++      readonly property real rim: Style.depth.enabled ? Style.space(2) : 0
+       anchors.left: meterTrack.left
++      anchors.leftMargin: rim
+       anchors.verticalCenter: meterTrack.verticalCenter
+-      height: meterTrack.height
+-      radius: meterTrack.radius
+-      width: meterTrack.width * root.clamp(meter.value, 0, 1)
+-      color: meter.alarming ? root.urgent : root.foreground
++      height: meterTrack.height - rim * 2
++      radius: height / 2
++      width: (meterTrack.width - rim * 2) * root.clamp(meter.value, 0, 1)
++      color: meter.alarming ? root.urgent : Style.depth.enabled ? Style.depth.fill : root.foreground
+ 
+       Behavior on width {
+         NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+@@ -4005,7 +4015,7 @@ Panel {
+       Rectangle {
+         required property var modelData
+         width: Math.max(2, Math.round(meter.thickness * 0.5))
+-        height: meter.thickness * 2.5
++        height: meter.thickness * (Style.depth.enabled ? 1.4 : 2.5)
+         radius: width / 2
+         anchors.verticalCenter: meterTrack.verticalCenter
+         // Explicit x doesn't mirror, so the tick measures from the end the
