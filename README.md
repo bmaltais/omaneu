@@ -11,6 +11,8 @@ omalook set neumorphism --yes     # installs the look's themes, then switches to
 omalook set stock                 # back to your earlier theme
 ```
 
+![The same panel without and with the depth extra, light and dark](docs/images/depth-before-after.png)
+
 Or by hand: `./install.sh`, then `omarchy theme set neumorphism` (dark) or `neumorphism-light`, and `./extras on depth` if you
 want the raised and sunk controls. `./uninstall.sh` turns depth off, switches back to the theme you had and removes the two
 themes, nothing else.
