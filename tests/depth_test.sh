@@ -260,6 +260,52 @@ case_dead_pull() { # the next pull would fail with "cannot lock ref"; on and off
   wait
   must off depth
 }
+lose_record() { # lose_record HOW: depth's changes stay in the checkout, the record of them goes
+  case $1 in
+    stash) # git stash takes the changes, off cleans up, stash pop brings the lines back, without the new files
+      c stash push -q && must off depth && c stash pop -q ;;
+    deleted) rm -rf "${h:?}/.local/state/omaneu" ;;
+    moved) mv "$co" "$h/moved" && co=$h/moved ;;
+    empty) : >"$h/.local/state/omaneu/depth/checkout" ;;
+  esac || fail "could not set up: $1"
+}
+case_adopt() {
+  local how action before
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  before=$(snapshot)
+  for how in stash deleted moved empty; do
+    for action in on off; do
+      must on depth
+      lose_record "$how"
+      must "$action" depth
+      if [[ $action == on ]]; then
+        is_on
+        has shell/Ui/Button.qml "button 2 mine"
+        [[ $(c status --porcelain) != *'??'* ]] || fail "$how: new files are not excluded"
+        must off depth
+      fi
+      same "$before"
+      must off depth
+      says "already off"
+      if [[ $how == moved ]]; then mv "$co" "$h/omarchy" && co=$h/omarchy; fi
+    done
+  done
+  # the settings from before cannot be known once the state is gone
+  must on depth
+  rm -rf "${h:?}/.local/state/omaneu"
+  must off depth
+  says "unknown"
+  same "$before"
+}
+case_moved_then_pull() { # the hook still works in a checkout that was moved
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  must on depth
+  mv "$co" "$h/moved" && co=$h/moved
+  up shell/Ui/Button.qml 's/^button 20$/button 20 upstream/'
+  pull
+  is_left_off
+  has shell/Ui/Button.qml "button 2 mine"
+}
 case_roundtrip() {
   local before
   before=$(snapshot)

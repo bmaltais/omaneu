@@ -2,6 +2,7 @@
 # The `depth` extra: raised buttons and sunk wells, as a patch on the user's Omarchy git checkout.
 #   depth.sh on PAYLOAD   apply PAYLOAD (patch, files/, base), or replace an older applied one with it
 #   depth.sh off          take exactly our changes out again, keeping the user's own edits
+#                         (on and off both adopt a checkout that has depth's changes without a record of them)
 #   depth.sh status       "depth on ours", "depth off" or "depth off (left off: ...)", as omalook reads it
 #   depth.sh post-merge   what the checkout's post-merge hook runs, from the installed copy of this file
 #
@@ -21,6 +22,7 @@ else
 fi
 self=$(realpath -- "$0")
 pay=$state/payload
+own=$(dirname -- "$self")/payload # the payload beside this script, for off when the state has none
 tag='# omaneu-depth'
 co=
 
@@ -198,23 +200,28 @@ config_check() {
     return 1
   done < <(config_keys)
 }
+# config_set [adopting]: record the values from before, then set ours. When adopting, a key that has our value and no record
+# was most likely set by us: it is recorded as unset, and said.
 config_set() {
-  local key ours had old
+  local key ours had old unknown=
   touch "$state/config" || return 1
   while read -r key ours; do
     cut -f1 "$state/config" | grep -qxF "$key" && continue
     if old=$(g config --local --get "$key"); then had=1; else had=0 old=; fi
+    if [[ ${1:-} == adopting && $had == 1 && $old == "$ours" ]]; then had=0 old='' unknown+=" $key"; fi
     printf '%s\t%s\t%s\t%s\n' "$key" "$ours" "$had" "$old" >>"$state/config"
   done < <(config_keys)
+  [[ -z $unknown ]] || warn "the git settings from before depth are unknown: 'off' will remove$unknown from $co/.git/config."
   while IFS=$'\t' read -r key ours _; do g config --local "$key" "$ours" || return 1; done <"$state/config"
 }
 config_restore() { # a value changed since we set it is the user's, and stays
-  local key ours had old
+  local key ours had old result=0
   [[ -f $state/config ]] || return 0
   while IFS=$'\t' read -r key ours had old; do
     [[ $(g config --local --get "$key") == "$ours" ]] || continue
-    if ((had)); then g config --local "$key" "$old"; else g config --local --unset "$key"; fi
+    if ((had)); then g config --local "$key" "$old"; else g config --local --unset "$key"; fi || result=1
   done <"$state/config"
+  return "$result"
 }
 
 # ---------------------------------------------------------------- the hook, the exclude lines, the new files
@@ -259,6 +266,7 @@ hook_remove() {
   rm -f "${hook:?}"
 }
 
+exclude_ours() { grep -qxF "$tag begin" "$(common_dir)/info/exclude" 2>/dev/null; }
 exclude_remove() {
   local file
   file=$(common_dir)/info/exclude
@@ -314,12 +322,13 @@ new_files_remove() { # only untracked ones that are still as we wrote them
 unhook() {
   new_files_remove
   exclude_remove
-  config_restore
+  config_restore || return 1 # the record of the old values stays for another try
   hook_remove
 }
 
 forget() { # drop the state folder; the folder above holds the install's own state
   local above=${state%/*}
+  rm -f "${state:?}/checkout" # first: without it the rest is never used
   rm -rf "${state:?}"
   rmdir "${above:?}" 2>/dev/null || true
 }
@@ -330,9 +339,13 @@ turn_off() {
   if [[ ! -f $state/checkout ]]; then forget; return 0; fi
   co=$(cat "$state/checkout")
   if ! is_checkout "$co"; then
-    warn "$co is no longer a git checkout; forgetting it."
+    warn "${co:-the recorded checkout} is no longer a git checkout; forgetting it."
     forget
     return 0
+  fi
+  if [[ ! -f $pay/patch ]]; then # the payload is gone and nothing adopted the checkout: only our settings are left
+    unhook && forget
+    return
   fi
   tidy || return 1
   patch_is=$(patch_state "$pay")
@@ -352,8 +365,32 @@ turn_off() {
     warn "could not take the patch out of $co. Nothing was changed."
     return 1
   fi
-  unhook
+  unhook || return 1
   forget
+}
+
+# ---------------------------------------------------------------- a checkout without a record
+# adopt PAYLOAD: $co has depth's lines (not committed), hook or exclude lines, and the state does not say so (deleted, the
+# checkout moved, or 'git stash; off; stash pop'): make the state again, so that 'on' completes it and 'off' removes it.
+adopt() {
+  local from='' dir
+  [[ -f $state/checkout && $(cat "$state/checkout") == "$co" && -f $pay/patch ]] && return 0
+  for dir in "$pay" "$1"; do # what was applied, when the state still has it
+    if [[ -f $dir/patch && $(patch_state "$dir") == applied ]]; then from=$dir; break; fi
+  done
+  if [[ -z $from ]]; then
+    hook_ours || exclude_ours || return 0
+    from=$1
+    [[ ! -f $pay/patch ]] || from=$pay
+    [[ -f $from/patch ]] || return 0
+  fi
+  config_check || return 1
+  if ! { if [[ $from == "$pay" ]]; then install_script; else install_copy "$from"; fi &&
+    echo "$co" >"$state/checkout" && config_set adopting; }; then
+    warn "could not write $state."
+    return 1
+  fi
+  warn "found depth in $co without a record of it; taking it on again."
 }
 
 # ---------------------------------------------------------------- on
@@ -387,14 +424,21 @@ turn_on() {
     warn "$target is not a git checkout of Omarchy, so depth is not available here. Nothing was changed."
     return 1
   fi
-  if [[ -f $state/checkout && $(cat "$state/checkout") != "$target" ]]; then turn_off || return 1; fi
+  if [[ -f $state/checkout ]]; then # another checkout that is still there gets depth taken out first
+    co=$(cat "$state/checkout")
+    if [[ $co != "$target" ]] && is_checkout "$co"; then turn_off || return 1; fi
+  fi
   co=$target
   tidy || return 1
   if g rev-parse -q --verify MERGE_HEAD >/dev/null || [[ -n $(g ls-files -u) ]]; then
     warn "$co is in the middle of a merge; finish it first. Nothing was changed."
     return 1
   fi
-  hook_check && config_check || return 1
+  hook_check && config_check && adopt "$src" || return 1
+  if [[ -f $state/checkout && $(cat "$state/checkout") != "$target" ]]; then # gone, and depth is not in this one
+    turn_off || return 1
+    co=$target
+  fi
 
   if [[ -f $state/checkout ]]; then
     local patch_is keep=1
@@ -435,6 +479,16 @@ turn_on() {
   fi
   rm -f "${state:?}/left-off"
   say "on in $co. Run 'omarchy-restart-shell' to see it."
+}
+
+# off_command: turn off what the state records, or what OMARCHY_PATH turns out to have without a record
+off_command() {
+  co=
+  [[ ! -f $state/checkout ]] || co=$(cat "$state/checkout")
+  is_checkout "$co" || co=$(realpath -m -- "${OMARCHY_PATH:-/usr/share/omarchy}")
+  if is_checkout "$co"; then tidy && adopt "$own" || return 1; fi
+  if [[ ! -f $state/checkout && ! -f $state/left-off ]]; then say "already off."; return 0; fi
+  turn_off && say "off. Run 'omarchy-restart-shell' to see it."
 }
 
 # ---------------------------------------------------------------- status
@@ -550,7 +604,12 @@ post_merge() {
   local top separable=1 kept=0 collision=0 file
   [[ -f $state/checkout ]] || return 0
   co=$(cat "$state/checkout")
-  top=$(git rev-parse --show-toplevel 2>/dev/null) && [[ $(realpath -- "$top") == "$co" ]] || return 0 # another worktree
+  top=$(git rev-parse --show-toplevel 2>/dev/null) && top=$(realpath -- "$top") || return 0
+  if [[ $top != "$co" ]]; then
+    ! is_checkout "$co" || return 0 # another worktree
+    co=$top                         # the checkout has moved
+    echo "$co" >"$state/checkout"
+  fi
   lock || true
   recover || true
   if stash=$(g rev-parse -q --verify MERGE_AUTOSTASH); then
@@ -571,19 +630,17 @@ post_merge() {
   ((${#notes[@]} == 0)) || ! command -v notify-send >/dev/null || notify-send "Neumorphism depth" "${notes[*]}" || true
 }
 
+locked() { # locked CMD...: under the lock; a run that changes nothing leaves no empty state folder
+  local result above=${state%/*}
+  lock && "$@"
+  result=$?
+  rmdir "${above:?}" 2>/dev/null
+  return "$result"
+}
+
 case ${1:-} in
-  on)
-    lock && turn_on "${2:?usage: depth.sh on PAYLOAD}"
-    result=$?
-    above=${state%/*}
-    rmdir "${above:?}" 2>/dev/null # a refused run leaves no empty state folder
-    exit "$result" ;;
-  off)
-    if [[ -f $state/checkout || -f $state/left-off ]]; then
-      lock && turn_off && say "off. Run 'omarchy-restart-shell' to see it."
-    else
-      say "already off."
-    fi ;;
+  on) locked turn_on "${2:?usage: depth.sh on PAYLOAD}" ;;
+  off) locked off_command ;;
   status) status ;;
   post-merge) post_merge ;;
   *) echo "usage: depth.sh on PAYLOAD | off | status | post-merge" >&2; exit 2 ;;
