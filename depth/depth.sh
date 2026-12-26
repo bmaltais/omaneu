@@ -7,7 +7,8 @@
 #   depth.sh post-merge   what the checkout's post-merge hook runs, from the installed copy of this file
 #
 # The patch changes tracked files; new files are copied beside it and listed in .git/info/exclude. `git pull --ff-only`
-# (omarchy update) then needs pull.rebase=false and merge.autoStash=true in that checkout. A plain autostash leaves conflict
+# (omarchy update) then needs pull.rebase=false and merge.autoStash=true in that checkout, and pull.ff=only keeps a plain
+# `git pull` of a diverged branch from merging. A plain autostash leaves conflict
 # markers when an update clashes, so the hook takes our patch out of the autostash, applies what is the user's only when it
 # merges cleanly, and puts the patch back only when it fits. Everything it needs is in the state folder.
 #
@@ -194,12 +195,11 @@ patch_out() { g apply -R --whitespace=nowarn "$pay/patch"; }
 # ---------------------------------------------------------------- git config
 # One line per key in $state/config: key, our value, whether it was set before (0|1), the value it had.
 config_keys() {
-  local branch
   echo "pull.rebase false"
+  echo "pull.ff only"
   echo "merge.autoStash true"
   # a branch's own rebase setting wins over pull.rebase
-  branch=$(g symbolic-ref -q --short HEAD) && g config --local --get "branch.$branch.rebase" >/dev/null &&
-    echo "branch.$branch.rebase false"
+  g config --local --name-only --get-regexp '^branch\..*\.rebase$' | LC_ALL=C sort -u | sed 's/$/ false/'
 }
 config_check() {
   local key _

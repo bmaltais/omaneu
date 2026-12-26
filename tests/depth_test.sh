@@ -142,6 +142,7 @@ is_left_off() {
   grep -q omaneu "$co/.git/info/exclude" && fail "left off, but exclude lines remain"
   c config --local --get pull.rebase >/dev/null && fail "left off, but pull.rebase remains"
   c config --local --get merge.autoStash >/dev/null && fail "left off, but merge.autoStash remains"
+  c config --local --get pull.ff >/dev/null && fail "left off, but pull.ff remains"
   [[ $(wc -l <"$h/notified" 2>/dev/null) == 1 ]] || fail "not notified exactly once"
 }
 
@@ -357,9 +358,13 @@ case_config_before() { # values the user had come back as they were
   c config --local pull.rebase true
   c config --local merge.autoStash false
   c config --local branch.main.rebase true
+  c config --local branch.other.rebase merges
+  c config --local pull.ff false
   before=$(cat "$co/.git/config")
   must on depth
   [[ $(c config --local branch.main.rebase) == false ]] || fail "the branch's rebase still wins"
+  [[ $(c config --local branch.other.rebase) == false ]] || fail "another branch's rebase would win there"
+  [[ $(c config --local pull.ff) == only ]] || fail "pull.ff not set"
   up other.txt 's/^other 5$/other 5 new/'
   pull
   is_on
@@ -416,6 +421,21 @@ case_update_unrelated() {
   up other.txt 's/^other 4$/other 4 new/'
   c config --local pull.rebase false # the global pull.rebase is back after off; nothing dirty, so it pulls
   pull
+}
+case_diverged() { # a hand-run 'git pull' of a diverged branch must refuse, not merge and write conflict markers
+  must on depth
+  echo mine >"$co/mine.txt"
+  sed -i 's/^other 9$/other 9 mine/' "$co/other.txt"
+  c add mine.txt
+  c commit -qm mine -- mine.txt other.txt
+  up other.txt 's/^other 9$/other 9 upstream/'
+  x git -C "$co" pull >"$h/pull" 2>&1 && fail "a plain pull of a diverged branch went ahead"
+  grep -q "fast-forward" "$h/pull" || fail "unexpected: $(cat "$h/pull")"
+  clean_of_conflicts
+  c rev-parse -q --verify MERGE_HEAD >/dev/null && fail "a merge is in progress"
+  is_on
+  must off depth
+  c config --local --get pull.ff >/dev/null && fail "pull.ff remains"
 }
 case_update_near() {
   must on depth
