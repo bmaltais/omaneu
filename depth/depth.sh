@@ -68,12 +68,14 @@ head_has() {
 }
 
 # committed: the checkout's own commits name a file that depth added (the user committed depth's changes, all or in part), so
-# taking it away would break the shell
+# taking it away would break the shell. A name that upstream's branch has too is upstream's own text, unless HEAD holds all of
+# depth's patch (committed and pushed).
+names() { g grep -qwF -e "$1" "$2" -- shell ':(exclude)*.md' 2>/dev/null; } # names NAME COMMIT
 committed() {
   local file name
   while read -r file; do
-    name=${file##*/}
-    ! tracked "$file" && g grep -qwF -e "${name%.qml}" HEAD -- shell ':(exclude)*.md' && return 0
+    name=${file##*/} name=${name%.qml}
+    ! tracked "$file" && names "$name" HEAD && { ! names "$name" '@{upstream}' || head_has "$pay"; } && return 0
   done < <(new_files "$pay")
   return 1
 }

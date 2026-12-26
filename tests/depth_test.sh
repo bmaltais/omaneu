@@ -385,6 +385,14 @@ case_committed() { # 'git commit -a' with depth on: off must not take away files
   is "depth off"
   [[ -z $(c status --porcelain) && ! -e $co/shell/Ui/DepthSurface.qml ]] || fail "not clean after revert and off"
 }
+case_upstream_names_ours() { # upstream's own text naming a file of ours is not the user's commit
+  must on depth
+  up shell/Commons/Style.qml 's/^style 38$/style 38 like DepthSurface/'
+  pull
+  is_on
+  must off depth
+  [[ -z $(c status --porcelain) && ! -e $co/shell/Ui/DepthSurface.qml ]] || fail "not clean after off: $(c status --porcelain)"
+}
 case_roundtrip() {
   local before
   before=$(snapshot)
