@@ -391,7 +391,8 @@ ShellRoot {
   }
 }
 PROBE
-  mkdir -p "$dir/run" && chmod 700 "$dir/run" || return 1
+  # the log is emptied here, not by the job's redirection: the loop below must not read what an earlier probe wrote
+  mkdir -p "$dir/run" && chmod 700 "$dir/run" && : >"$dir/log" || return 1
   env -i PATH="$PATH" LANG=C.UTF-8 HOME="$dir" OMARCHY_PATH="$dir" QT_QPA_PLATFORM=offscreen XDG_RUNTIME_DIR="$dir/run" \
     QML_DISABLE_DISK_CACHE=1 DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null DBUS_SYSTEM_BUS_ADDRESS=unix:path=/dev/null \
     timeout -k 2 15 quickshell -p "$dir/shell/probe.qml" >"$dir/log" 2>&1 9<&- &
