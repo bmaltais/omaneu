@@ -393,6 +393,19 @@ case_upstream_names_ours() { # upstream's own text naming a file of ours is not 
   must off depth
   [[ -z $(c status --porcelain) && ! -e $co/shell/Ui/DepthSurface.qml ]] || fail "not clean after off: $(c status --porcelain)"
 }
+case_committed_and_pushed() { # depth committed, pushed, then an update pulled with other edits present
+  must on depth
+  c commit -qam mine
+  git "${identity[@]}" -C "$h/upstream" pull -q "$co" main
+  sed -i 's/^button 2$/button 2 mine/' "$co/shell/Ui/Button.qml"
+  up other.txt 's/^other 3$/other 3 new/'
+  pull
+  has shell/Ui/Button.qml "button 20 depth"
+  has shell/Ui/Button.qml "button 2 mine"
+  [[ $(c diff --numstat) == $'1\t1\tshell/Ui/Button.qml' ]] || fail "more than the user's edit: $(c diff)"
+  refused off depth
+  says "commit"
+}
 case_roundtrip() {
   local before
   before=$(snapshot)

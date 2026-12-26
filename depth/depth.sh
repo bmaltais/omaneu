@@ -648,6 +648,8 @@ stash= # the autostash of the running pull; global, so the EXIT trap can still r
 # own_tree: the autostash's tree without our patch; fails when the two cannot be separated
 own_tree() {
   local index result=1
+  # committed: depth's lines in the autostash are HEAD's, and taking them out would be a change of the work tree
+  if committed; then g rev-parse "$stash^{tree}"; return; fi
   index=$(mktemp -u)
   gi read-tree "$stash" && gi apply -R --cached "$pay/patch" 2>/dev/null && gi write-tree && result=0
   rm -f "${index:?}"
