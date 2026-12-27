@@ -6,8 +6,8 @@ surface = "#eceff3"
 well = "#e3e7ed"
 dark = "#8c9bb2a6"
 light = "#fffffff2"
-edge = "#5a698238"
-outline = "#75849a"
+edge = "#00000000"
+outline = "#a9b4c4"
 fill = "#ff6a2b"
 distance = 4
 
@@ -27,33 +27,33 @@ focus-border-alpha = 1.0
 [depth-popups]
 background = "#eceff3"
 background-alpha = 1.0
-border = "#5a698238"
+border = "#00000000"
 border-width = 1
 
 [depth-tooltip]
 background = "#eceff3"
 background-alpha = 1.0
-border = "#5a698238"
+border = "#00000000"
 border-width = 1
 
 [depth-menu]
 background = "#eceff3"
 background-alpha = 1.0
-border = "#5a698238"
+border = "#00000000"
 border-width = 1
 
 [depth-launcher]
 background = "#eceff3"
 background-alpha = 1.0
-border = "#5a698238"
+border = "#00000000"
 border-width = 1
 
 [depth-polkit]
 background = "#eceff3"
 background-alpha = 1.0
-border = "#5a698238"
+border = "#00000000"
 border-width = 1
 
 [depth-notifications]
-border = "#5a698238"
+border = "#00000000"
 border-width = 1

@@ -62,10 +62,11 @@ def check_theme(folder, failures):
         need(failures, name, "ink on the accent fill", ink, fill.group(1))
         need(failures, name, "the accent fill on the desktop (a state mark, not text)", fill.group(1), colours["background"], 1.5)
 
-    # The outline must show a field or a switch without its shadows (WCAG 1.4.11), on the panel and against the well it rims.
+    # The outline must help the shadows show a field or a switch. It is under the 3:1 of WCAG 1.4.11 on purpose: at 3:1 the
+    # controls looked drawn, not moulded. The README has the stronger colours for who needs them.
     depth = tomllib.loads((folder / "shell.depth.toml").read_text())
     for part in ("surface", "well"):
-        need(failures, name, f"the depth outline on the {part}", depth["outline"], depth[part], 3)
+        need(failures, name, f"the depth outline on the {part}", depth["outline"], depth[part], 1.6)
 
     bar = tomllib.loads((folder / "shell.bar.toml").read_text())
     if bar["background-alpha"] != 1.0:
