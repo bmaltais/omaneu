@@ -12,6 +12,6 @@ BorderSurface {
   z: -1
   radius: Style.cornerRadius
   color: "transparent"
-  depth: "raised"
+  depth: visible ? "raised" : ""
   depthDistance: Style.depth.distance * 0.75
 }

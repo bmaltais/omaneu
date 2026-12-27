@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks every themes/*/colors.toml and shell.bar.toml: all the keys Omarchy's themes have, the right mode, and WCAG AA
+"""Checks every themes/*/colors.toml, shell.bar.toml and shell.depth.toml: all the keys Omarchy's themes have, the right mode, and WCAG AA
 (4.5:1) for every colour that is drawn as text on a surface the look draws, and for ink on the accent fill."""
 import re
 import sys
@@ -61,6 +61,11 @@ def check_theme(folder, failures):
         ink = colours["background"] if colours["mode"] == "dark" else colours["foreground"]
         need(failures, name, "ink on the accent fill", ink, fill.group(1))
         need(failures, name, "the accent fill on the desktop (a state mark, not text)", fill.group(1), colours["background"], 1.5)
+
+    # The outline must show a field or a switch without its shadows (WCAG 1.4.11), on the panel and against the well it rims.
+    depth = tomllib.loads((folder / "shell.depth.toml").read_text())
+    for part in ("surface", "well"):
+        need(failures, name, f"the depth outline on the {part}", depth["outline"], depth[part], 3)
 
     bar = tomllib.loads((folder / "shell.bar.toml").read_text())
     if bar["background-alpha"] != 1.0:

@@ -11,7 +11,7 @@ omalook set neumorphism --yes     # installs the look's themes, then switches to
 omalook set stock                 # back to your earlier theme
 ```
 
-![The same panel without and with the depth extra, light and dark](docs/images/depth-before-after.png)
+![A panel, the menu and notifications with the depth extra, light and dark](docs/images/depth-shell.png)
 
 Or by hand: `./install.sh`, then `omarchy theme set neumorphism` (dark) or `neumorphism-light`, and `./extras on depth` if you
 want the raised and sunk controls. `./uninstall.sh` turns depth off, switches back to the theme you had and removes the two
@@ -25,6 +25,7 @@ themes, nothing else.
 | Bar | A soft opaque bar, a touch lighter than the desktop | Depth by tone, no glass. |
 | Terminals, apps | Omarchy colours foot, Ghostty, and the rest from the palette (the look ships no terminal files) | |
 | Raised buttons, sunk wells | In the Omarchy shell's shared controls, with the `depth` extra (below). **Not** on windows or inside other apps | The shell's own controls draw only flat fills and borders, so the extra patches them. |
+| Contrast | Fields, sliders, meters and switches have a thin outline of 3:1 against the panel, so they are seen without their shadows. Hints and captions are quieter than the text in the light theme too | Soft shadows alone are about 1.3:1. Omarchy darkens secondary text, which makes it stronger on a light surface; the extra dims it toward the background instead. |
 | Focus | A brighter edge and a deeper shadow on the focused window | The cue is subtle on purpose; there is no accent border. |
 
 The look declares one omalook extra, `depth` (the bar, borders and shadows are in the themes), and no `dress` or `accent`
@@ -43,6 +44,11 @@ developers, needs a reboot, and `omarchy dev unlink` goes back.
 ./extras off depth     # or omalook extras off depth; then omarchy-restart-shell
 ./extras status
 ```
+
+**Which Omarchy it needs.** Version 0.2.0 is made for Omarchy's `quattro` branch from 2026-12-27 on, which draws its own card
+shadows. An Omarchy update across that date turns the depth of 0.1.0 off, and one from before it cannot take this version (an
+older depth that is on stays on). So run `omarchy update` first, then update omalook and run `omalook set neumorphism` and
+`omarchy-restart-shell`.
 
 **What it does to the checkout**
 
@@ -126,10 +132,11 @@ pressed state (hover shows the sunk button instead).
 | Card, bar | `#eceff3` | `#282c34` |
 | Ink | `#1f242b` | `#eceff4` |
 | Muted ink | `#566070` | `#9aa3b2` |
+| Outline of fields, sliders, switches | `#75849a` | `#6e7685` |
 | Accent as a fill | `#ff6a2b` | `#ff7a3d` |
 | Accent as text (`accent` in colors.toml) | `#a93a0a` | `#ff9a66` |
 
-Every colour drawn as text passes WCAG AA (4.5:1) on the desktop and on the card tone, and `scripts/check` proves it. The orange
+Every colour drawn as text passes WCAG AA (4.5:1) on the desktop and on the card tone, the outline 3:1, and `scripts/check` proves it. The orange
 fill does not read as text, so Omarchy's `accent` is the text variant, and **text on the orange fill is ink, never white** (white on
 `#ff6a2b` is 2.9:1).
 
