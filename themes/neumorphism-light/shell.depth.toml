@@ -7,6 +7,7 @@ well = "#e3e7ed"
 dark = "#8c9bb2a6"
 light = "#fffffff2"
 edge = "#5a698238"
+outline = "#75849a"
 fill = "#ff6a2b"
 distance = 4
 

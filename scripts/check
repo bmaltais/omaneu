@@ -46,6 +46,7 @@ then fail "check-colors.py passed a light red of #d8505a on #e3e7ed"; fi
 
 # ---- the terminals: the look ships no terminal files, because Omarchy renders foot, ghostty and the rest from colors.toml.
 # Prove it does, and that the render has the look's colours (a stale template would show here).
+# In a checkout of a newer Omarchy the program that renders them has to be built first (cmd/omarchy-theme/build).
 omarchy_path=${OMARCHY_PATH:-/usr/share/omarchy}
 if [[ -x $omarchy_path/bin/omarchy-theme-set-templates ]]; then
   for t in "$root"/themes/*/; do
@@ -57,7 +58,7 @@ if [[ -x $omarchy_path/bin/omarchy-theme-set-templates ]]; then
     next=$home/.local/state/omarchy/current/next-theme
     mkdir -p "$next"
     cp "$t/colors.toml" "$next/"
-    env -i PATH="$omarchy_path/bin:/usr/bin" HOME="$home" OMARCHY_PATH="$omarchy_path" LANG=C.UTF-8 \
+    env -i PATH="$omarchy_path/bin:$omarchy_path/cmd/omarchy-theme/build:/usr/bin" HOME="$home" OMARCHY_PATH="$omarchy_path" LANG=C.UTF-8 \
       omarchy-theme-set-templates >/dev/null 2>&1 || fail "$name: omarchy-theme-set-templates failed"
     bg=$(sed -n 's/^background = "#\(.*\)"/\1/p' "$t/colors.toml")
     fg=$(sed -n 's/^foreground = "#\(.*\)"/\1/p' "$t/colors.toml")
