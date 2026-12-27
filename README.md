@@ -1,5 +1,10 @@
 # omaneu
 
+[![Six made-up apps in the look, at night: a mixer, a climate dial, a tape deck, a calculator, a trajectory plot and switches](docs/images/film-night.jpg)](https://github.com/bmaltais/omaneu/releases/download/v0.2.0/omaneu.mp4)
+
+*A frame of [the film](https://github.com/bmaltais/omaneu/releases/download/v0.2.0/omaneu.mp4) (28 seconds, with sound; [how it is made](film/README.md)). Its apps are made up: omaneu
+styles Omarchy's shell, windows and title bars, not the inside of apps.*
+
 Neumorphism (soft UI) for [Omarchy](https://omarchy.org): a look for [omalook](https://github.com/bmaltais/omalook), next to
 omadows (Windows), omatosh (macOS) and stock. Also called "recessed".
 
